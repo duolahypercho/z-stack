@@ -774,15 +774,26 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
 
     DEMO_BLINKS = [16.0, 46.0, 78.0, 101.0, 150.0, 204.0, 254.0, 276.0, 352.0, 382.0]
 
+    # Species-calibrated wingbeat cadence & rest dihedral compensation
+    w_sh, w_el, w_wr, w_hd, w_tp = lm["wing_pts"]
+    rest_dihedral_deg = degrees(atan2(w_wr[2] - w_sh[2], max(w_wr[0] - w_sh[0], 0.05 * S)))
+    # Offset high-V rest wings (e.g., +27 deg on crow) smoothly down onto a +6 deg horizontal flight plane
+    wing_neutral_off = max(-30.0, min(10.0, 6.0 - rest_dihedral_deg))
+    # Larger wingspans naturally flap slower and deeper (crow ~4 Hz / 6 frames; pigeon ~7-8 Hz / 3.2 frames)
+    min_beat_frames = max(3.0, 5.2 * (lm["wingspan_half"] / (0.45 * S)))
+
     peak_frames, peak_amps = [], []
     raw_peaks = ana.get("takeoff_peaks") or []
+    trim_sec = 1.0
     if raw_peaks:
         first_t = raw_peaks[0]["t_sfx"]
         trim_sec = max(0.0, first_t - 0.095)
         for p in raw_peaks:
             pf = 102.0 + (p["t_sfx"] - trim_sec) * fps
-            if 103.5 <= pf <= 195.0:
-                peak_frames.append(pf); peak_amps.append(p["amp"])
+            if 103.5 <= pf <= 156.0:
+                if not peak_frames or (pf - peak_frames[-1]) >= min_beat_frames * 0.85:
+                    peak_frames.append(pf); peak_amps.append(p["amp"])
+    lm["takeoff_trim_frames"] = int(round(trim_sec * fps))
 
     if peak_frames:
         knots_f = [102.0] + peak_frames
@@ -790,21 +801,40 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
         knots_amp = [0.5] + peak_amps
     else:
         knots_f, knots_ph, knots_amp = [102.0], [0.5 * math.pi], [0.5]
-        for k in range(22):
-            knots_f.append(104.3 + k * 2.65)
+        step0 = max(2.8, min_beat_frames * 0.92)
+        for k in range(12):
+            kf = 104.5 + k * step0
+            if kf > 156.0:
+                break
+            knots_f.append(kf)
             knots_ph.append(1.5 * math.pi + 2.0 * math.pi * k)
-            knots_amp.append(0.95 if k < 10 else 0.78)
+            knots_amp.append(0.95 if k < 6 else 0.82)
 
     cur_f, cur_ph = knots_f[-1], knots_ph[-1]
+    cruise_step = max(3.4, min_beat_frames * 1.08)
+    brake_step = max(3.0, min_beat_frames * 0.88)
     while cur_f < 245.0:
-        if 176.0 <= cur_f <= 186.0:
-            cur_f += 9.0; knots_f.append(cur_f); knots_ph.append(cur_ph + 0.35 * math.pi); knots_amp.append(0.35)
-        elif 196.0 <= cur_f <= 212.0:
-            cur_f += 8.0; knots_f.append(cur_f); knots_ph.append(cur_ph + 0.30 * math.pi); knots_amp.append(0.30)
-        elif 213.0 <= cur_f <= 237.0:
-            cur_f += 2.7; cur_ph += 2.0 * math.pi; knots_f.append(cur_f); knots_ph.append(cur_ph); knots_amp.append(1.05)
+        if 156.0 <= cur_f <= 176.0:
+            # Smooth glide phase (phase advances slowly while glide_blend flattens wings to +6 deg!)
+            cur_f += 10.0; knots_f.append(cur_f); knots_ph.append(cur_ph + 0.20 * math.pi); knots_amp.append(0.25)
+        elif 192.0 <= cur_f <= 208.0:
+            cur_f += 8.0; knots_f.append(cur_f); knots_ph.append(cur_ph + 0.20 * math.pi); knots_amp.append(0.25)
+        elif 212.0 <= cur_f <= 237.0:
+            cur_f += brake_step; cur_ph += 2.0 * math.pi; knots_f.append(cur_f); knots_ph.append(cur_ph); knots_amp.append(1.0)
         else:
-            cur_f += 3.2; cur_ph += 2.0 * math.pi; knots_f.append(cur_f); knots_ph.append(cur_ph); knots_amp.append(0.85)
+            cur_f += cruise_step; cur_ph += 2.0 * math.pi; knots_f.append(cur_f); knots_ph.append(cur_ph); knots_amp.append(0.85)
+
+    def eval_glide(f):
+        """Return smooth 0..1 soaring glide blend across high-bank & approach glide windows."""
+        best = 0.0
+        for g0, g1 in ((156.0, 178.0), (192.0, 208.0)):
+            if g0 < f < g1:
+                tin = min(1.0, (f - g0) / 5.0)
+                tout = min(1.0, (g1 - f) / 5.0)
+                s_in = tin * tin * (3.0 - 2.0 * tin)
+                s_out = tout * tout * (3.0 - 2.0 * tout)
+                best = max(best, min(s_in, s_out))
+        return best
 
     def eval_wing_phase_and_power(f):
         if f <= knots_f[0]:
@@ -814,7 +844,7 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
                 u = (f - knots_f[i]) / max(knots_f[i + 1] - knots_f[i], 1e-6)
                 ph = knots_ph[i] + u * (knots_ph[i + 1] - knots_ph[i])
                 amp = knots_amp[i] + u * (knots_amp[i + 1] - knots_amp[i])
-                return (ph, 0.72 + 0.38 * min(1.0, amp * 1.4))
+                return (ph, 0.78 + 0.26 * min(1.0, amp * 1.2))
         return (knots_ph[-1], 0.85)
 
     def walk_arc_pos(s):
@@ -837,7 +867,7 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
     p96_ref = walk_arc_pos(1.0)
     theta96_ref = math.pi + 0.45
     norm96_ref = Vector((-cos(theta96_ref), -sin(theta96_ref), 0.0)).normalized()
-    R_FLIGHT = 1.35 * S
+    R_FLIGHT = max(1.35 * S, lm["wingspan_half"] * 3.15)
     ORBIT_CENTER = p96_ref + norm96_ref * R_FLIGHT
     ANG0 = atan2((p96_ref - ORBIT_CENTER).y, (p96_ref - ORBIT_CENTER).x)
     TOTAL_ORBIT_RAD = 1.12 * 2.0 * math.pi
@@ -898,7 +928,8 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
             while yaw - prev_yaw < -math.pi: yaw += 2 * math.pi
         prev_yaw = yaw
         if 104.0 < f < 238.0:
-            raw_pitch = max(radians(-24), min(radians(14), -atan2(vel.z, max(horiz, 1e-4))))
+            # Gentle aerodynamic climb/descent pitch so Root never cancels Pelvis forward-flight posture!
+            raw_pitch = max(radians(-9.0), min(radians(6.0), -0.45 * atan2(vel.z, max(horiz, 1e-4))))
             if f > 214.0:
                 k_lvl = min(1.0, (f - 214.0) / 22.0)
                 raw_pitch *= (1.0 - k_lvl * k_lvl * (3.0 - 2.0 * k_lvl))
@@ -944,15 +975,27 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
                        "Feather_Sec_01", "Feather_Sec_02", "Feather_Pri_01", "Feather_Pri_02"):
                 key_bone(f"{bn}{side}", frame, (0, 0, 0), loc=(0, 0, 0), scale=(1, 1, 1))
 
-    # Helper for consistent leg crouch signs using the armature's own solved signs
+    # Helpers for consistent leg crouch/tuck signs using actual measured bone local +X axes
+    def _lx_sign(bn):
+        lx = arm.data.bones[bn].matrix_local.to_3x3() @ Vector((1, 0, 0))
+        return -1.0 if lx.x < 0 else 1.0
+    s_pelv_ax = _lx_sign("Pelvis")
+    s_th_ax = _lx_sign("Thigh.L") * s_pelv_ax
+    s_sh_ax = _lx_sign("Shin.L") * s_pelv_ax
+    s_ta_ax = _lx_sign("Tarsus.L") * s_pelv_ax
     s_shin = 1.0 if (arm.data.bones["Shin.L"].matrix_local.to_3x3() @ Vector((1, 0, 0))).x > 0 else -1.0
+
+    def key_toes(frame, curl_deg=0.0):
+        for side in (".L", ".R"):
+            for tb in ("Toe_Inner", "Toe_Mid", "Toe_Outer"):
+                key_bone(f"{tb}{side}", frame, (curl_deg, 0.0, 0.0))
 
     def set_idle_pose(frame, t_sec, blink_val=0.0, use_coo=False):
         breath = sin(2 * math.pi * t_sec / 1.8)
         look_yaw = 16.0 * sin(2 * math.pi * t_sec / 3.0)
         look_tilt = 5.0 * sin(2 * math.pi * t_sec / 2.2)
         b_low, b_up, puff, h_lift = coo_beak_params(frame) if use_coo else (0.0, 0.0, 0.0, 0.0)
-        key_neutral_wings(frame); key_blink(frame, blink_val)
+        key_neutral_wings(frame); key_blink(frame, blink_val); key_toes(frame, 0.0)
         key_bone("Pelvis", frame, (1.2 * breath, 0, 0), loc=local_off(arm, "Pelvis", 0, 0, 0.004 * S * breath))
         key_bone("Spine", frame, (1.0 * breath, 0, 0))
         key_bone("Chest", frame, (1.2 * breath, 0, 0), scale=(1.0 + 0.015 * breath, 1.0, 1.0 + 0.015 * breath))
@@ -972,7 +1015,7 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
         l_lift = max(0.0, cos(phase)) * walk_amp; r_lift = max(0.0, cos(phase + math.pi)) * walk_amp
         bob = abs(sin(phase)) * walk_amp
         b_low, b_up, puff, h_lift = coo_beak_params(frame) if use_coo else (0.0, 0.0, 0.0, 0.0)
-        key_neutral_wings(frame); key_blink(frame, blink_val)
+        key_neutral_wings(frame); key_blink(frame, blink_val); key_toes(frame, 0.0)
         key_bone("Pelvis", frame, (-3 * bob, 3.5 * l_sw, 0), loc=local_off(arm, "Pelvis", 0, 0, 0.010 * S * bob))
         key_bone("Spine", frame, (0, -2 * l_sw, 0))
         key_bone("Chest", frame, (0, -2 * l_sw, 0), scale=(1.0, 1.0, 1.0))
@@ -989,59 +1032,74 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
             key_bone(f"Tarsus{side}", frame, (-12 * sw - 16 * lf, 0, 0))
             key_bone(f"Foot{side}", frame, (-16 * lf, 0, 0))
 
-    def set_fast_flap_pose(frame, phase, power=1.0, pitch_blend=1.0, blink_val=0.0, from_crouch=False, flare=0.0, td_blend=0.0, root_z=0.6):
+    def set_fast_flap_pose(frame, phase, power=1.0, pitch_blend=1.0, blink_val=0.0, from_crouch=False, flare=0.0, td_blend=0.0, root_z=0.6, glide_blend=0.0):
         up = sin(phase); vel = cos(phase)
-        lag1 = sin(phase - 0.55); lag2 = sin(phase - 1.05); lag3 = sin(phase - 1.45)
-        upstroke_tuck = max(0.0, vel)
+        # Cohesive aerodynamic whip lag (small lags keep wing as one unbroken airfoil without wrist V-splitting!)
+        lag1 = sin(phase - 0.28); lag2 = sin(phase - 0.52); lag3 = sin(phase - 0.72)
+        upstroke_tuck = max(0.0, vel) * (1.0 - glide_blend)
+        down_drive = max(0.0, -up) * (1.0 - glide_blend)
         key_blink(frame, blink_val)
-        p_eff = power * (1.0 + 0.16 * flare) * (1.0 - 0.35 * td_blend)
+        p_eff = power * (1.0 + 0.14 * flare) * (1.0 - 0.35 * td_blend) * (1.0 - glide_blend)
         # Ground-clearance wing guard: prevent long-winged birds (crows, eagles) from scraping tips at Z=0!
         wing_root_z = lm["wing_pts"][2][2] + root_z
-        ground_clr = min(1.0, max(0.28, (wing_root_z - 0.12 * S) / max(lm["wingspan_half"], 0.25 * S)))
+        ground_clr = min(1.0, max(0.32, (wing_root_z - 0.12 * S) / max(lm["wingspan_half"], 0.25 * S)))
         up_eff = up if up >= 0.0 else up * ground_clr
         l1_eff = lag1 if lag1 >= 0.0 else lag1 * ground_clr
         l2_eff = lag2 if lag2 >= 0.0 else lag2 * ground_clr
         l3_eff = lag3 if lag3 >= 0.0 else lag3 * ground_clr
-        clr_lift = 18.0 * (1.0 - ground_clr)
-        clr_fwd = -14.0 * (1.0 - ground_clr)
-        fwd_brake = -18.0 * flare * (1.0 - 0.5 * td_blend)
+        clr_lift = 14.0 * (1.0 - ground_clr)
+        clr_fwd = -10.0 * (1.0 - ground_clr)
+        fwd_brake = -14.0 * flare * (1.0 - 0.5 * td_blend)
+        # Apply rest-dihedral neutral offset smoothly in flight/glide (and release gently on flare/touchdown)
+        neu = wing_neutral_off * (1.0 - 0.45 * flare) * (1.0 - 0.50 * td_blend)
+        # Keep upstroke graceful (never over-rotating past high-V rest pose) and downstroke deep & authoritative
+        up_asym = (0.72 * up_eff) if up_eff >= 0.0 else (1.12 * up_eff)
+        l1_asym = (0.72 * l1_eff) if l1_eff >= 0.0 else (1.08 * l1_eff)
+        l2_asym = (0.70 * l2_eff) if l2_eff >= 0.0 else (1.05 * l2_eff)
+        l3_asym = (0.70 * l3_eff) if l3_eff >= 0.0 else (1.05 * l3_eff)
         for side, s in ((".L", 1.0), (".R", -1.0)):
-            key_bone(f"Clavicle{side}", frame, (12 * up_eff * p_eff + 0.3 * clr_lift, 0, (4 - 6 * flare) * s), loc=(0, 0, 0), scale=(1, 1, 1))
-            key_bone(f"Wing_Upper{side}", frame, (52 * up_eff * p_eff + 14 * td_blend + clr_lift, -16 * vel * s * p_eff, (4 + 14 * upstroke_tuck + fwd_brake + clr_fwd) * s), loc=(0, 0, 0), scale=(1, 1, 1))
-            key_bone(f"Wing_Forearm{side}", frame, (30 * l1_eff * p_eff, -10 * vel * s * p_eff, (-14 * upstroke_tuck + 4) * s), loc=(0, 0, 0), scale=(1, 1, 1))
-            key_bone(f"Wing_Hand{side}", frame, (24 * l2_eff * p_eff, 0, (16 * upstroke_tuck) * s), loc=(0, 0, 0), scale=(1, 1, 1))
-            key_bone(f"Wing_Tip{side}", frame, (12 * l3_eff * p_eff, 0, 0), loc=(0, 0, 0), scale=(1, 1, 1))
+            key_bone(f"Clavicle{side}", frame, (0.20 * neu + 5.5 * up_asym * p_eff + 0.25 * clr_lift, 0, (2.0 - 5.0 * flare) * s), loc=(0, 0, 0), scale=(1, 1, 1))
+            key_bone(f"Wing_Upper{side}", frame, (0.80 * neu + 28.0 * up_asym * p_eff + 10.0 * td_blend + clr_lift, -9.0 * vel * s * p_eff, (2.0 + 4.0 * upstroke_tuck - 5.0 * down_drive + fwd_brake + clr_fwd) * s), loc=(0, 0, 0), scale=(1, 1, 1))
+            key_bone(f"Wing_Forearm{side}", frame, (11.0 * l1_asym * p_eff + 2.5 * glide_blend, -4.0 * vel * s * p_eff, (1.5) * s), loc=(0, 0, 0), scale=(1, 1, 1))
+            key_bone(f"Wing_Hand{side}", frame, (9.0 * l2_asym * p_eff + 2.5 * glide_blend, 0, (2.0 * upstroke_tuck) * s), loc=(0, 0, 0), scale=(1, 1, 1))
+            key_bone(f"Wing_Tip{side}", frame, (5.5 * l3_asym * p_eff + 1.5 * glide_blend, 0, 0), loc=(0, 0, 0), scale=(1, 1, 1))
             for fname in ("Feather_Sec_01", "Feather_Sec_02", "Feather_Pri_01", "Feather_Pri_02"):
                 key_bone(f"{fname}{side}", frame, (0, 0, 0), loc=(0, 0, 0), scale=(1, 1, 1))
         b = pitch_blend
+        # Sleek streamlined flight legs swept cleanly flush along undertail coverts (zero dangling, zero U-loop!)
+        th_fly = -48.0 * s_th_ax
+        sh_fly = -24.0 * s_sh_ax
+        ta_fly = -32.0 * s_ta_ax
+        ft_fly = -36.0
         if from_crouch:
-            pelv_rx = -21.0 * (1.0 - b) + (-30.0) * b
-            pelv_dz = (-0.016 * (1.0 - b) + (-0.022 * up * p_eff) * b) * S
-            th_rx = 16.0 * (1.0 - b) + (-28.0) * b
-            sh_rx = (16.0 * s_shin) * (1.0 - b) + (-10.0 * s_shin) * b
-            ta_rx = 12.0 * (1.0 - b) + (-18.0) * b
-            ft_rx = -12.0 * (1.0 - b) + (-35.0) * b
+            pelv_rx = -21.0 * (1.0 - b) + (-34.0) * b
+            pelv_dz = (-0.016 * (1.0 - b) + (-0.018 * up * p_eff) * b) * S
+            th_rx = 16.0 * (1.0 - b) + th_fly * b
+            sh_rx = (16.0 * s_shin) * (1.0 - b) + sh_fly * b
+            ta_rx = 12.0 * (1.0 - b) + ta_fly * b
+            ft_rx = -12.0 * (1.0 - b) + ft_fly * b
         else:
-            pelv_rx = -30.0 * b; pelv_dz = -0.022 * S * up * p_eff * b
-            th_rx, sh_rx, ta_rx, ft_rx = -28.0 * b, -10.0 * s_shin * b, -18.0 * b, -35.0 * b
+            pelv_rx = -34.0 * b; pelv_dz = -0.018 * S * up * p_eff * b
+            th_rx, sh_rx, ta_rx, ft_rx = th_fly * b, sh_fly * b, ta_fly * b, ft_fly * b
         spine_rx, chest_rx = -6.0 * b, -4.0 * b
-        n1_rx, n2_rx, hd_rx = 14.0 * b, 12.0 * b, 10.0 * b
-        tail_rx, tail_fan = 10.0 * b + 5.0 * up * p_eff, (10.0 + 5.0 * up) * b
+        n1_rx, n2_rx, hd_rx = 16.0 * b, 12.0 * b, 12.0 * b
+        tail_rx, tail_fan = 12.0 * b + 3.5 * up * p_eff, (8.0 + 4.0 * up * (1.0 - glide_blend) + 6.0 * glide_blend) * b
+        toe_curl = -32.0 * b * (1.0 - flare) * (1.0 - td_blend)
 
         if flare > 0.0:
-            pelv_rx = pelv_rx * (1.0 - flare) + 6.0 * flare
-            pelv_dz = pelv_dz * (1.0 - flare) + (-0.012 * S * up) * flare
+            pelv_rx = pelv_rx * (1.0 - flare) + 4.0 * flare
+            pelv_dz = pelv_dz * (1.0 - flare) + (-0.010 * S * up * (1.0 - glide_blend)) * flare
             spine_rx = spine_rx * (1.0 - flare) + 2.0 * flare
             chest_rx = chest_rx * (1.0 - flare) + 2.0 * flare
             n1_rx = n1_rx * (1.0 - flare) + (-6.0) * flare
             n2_rx = n2_rx * (1.0 - flare) + 2.0 * flare
             hd_rx = hd_rx * (1.0 - flare) + 4.0 * flare
-            th_rx = th_rx * (1.0 - flare) + 24.0 * flare
+            th_rx = th_rx * (1.0 - flare) + 22.0 * flare
             sh_rx = sh_rx * (1.0 - flare) + (10.0 * s_shin) * flare
             ta_rx = ta_rx * (1.0 - flare) + (-10.0) * flare
             ft_rx = ft_rx * (1.0 - flare) + 8.0 * flare
             tail_rx = tail_rx * (1.0 - flare) + (-16.0) * flare
-            tail_fan = tail_fan * (1.0 - flare) + 26.0 * flare
+            tail_fan = tail_fan * (1.0 - flare) + 24.0 * flare
 
         if td_blend > 0.0:
             pelv_rx = pelv_rx * (1.0 - td_blend) + (-8.0) * td_blend
@@ -1069,11 +1127,12 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
             key_bone(f"Shin{side}", frame, (sh_rx, 0, 0))
             key_bone(f"Tarsus{side}", frame, (ta_rx, 0, 0))
             key_bone(f"Foot{side}", frame, (ft_rx, 0, 0))
+        key_toes(frame, toe_curl)
         key_bone("Tail_Base", frame, (tail_rx, 0, 0))
         key_bone("Tail_Feather.L", frame, (0, 0, tail_fan)); key_bone("Tail_Feather.R", frame, (0, 0, -tail_fan))
 
     def set_eat_pose(frame, dip=0.0, yaw=0.0, head_roll=0.0, head_nod=0.0, beak_open=0.0, blink_val=0.0):
-        key_neutral_wings(frame); key_blink(frame, blink_val)
+        key_neutral_wings(frame); key_blink(frame, blink_val); key_toes(frame, 0.0)
         d = max(0.0, min(1.0, dip))
         key_bone("Pelvis", frame, (peck_cfg["pelv_rx"] * d, 0.0, 0.0),
                  loc=local_off(arm, "Pelvis", 0.0, peck_cfg["pelv_dy"] * d, peck_cfg["pelv_dz"] * d))
@@ -1183,8 +1242,9 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
         fl_t = max(0.0, min(1.0, (f - 212.0) / 20.0)); fl_sm = fl_t * fl_t * (3.0 - 2.0 * fl_t)
         td_t = max(0.0, min(1.0, (f - 233.0) / 5.0)); td_sm = td_t * td_t * (3.0 - 2.0 * td_t)
         ph, power = eval_wing_phase_and_power(f)
+        g_bl = eval_glide(f)
         p, rdeg = kin[round(f * 2.0) / 2.0]
-        set_fast_flap_pose(f, ph, power=power, pitch_blend=blend, blink_val=eval_blink(f, DEMO_BLINKS), from_crouch=True, flare=fl_sm, td_blend=td_sm, root_z=p.z)
+        set_fast_flap_pose(f, ph, power=power, pitch_blend=blend, blink_val=eval_blink(f, DEMO_BLINKS), from_crouch=True, flare=fl_sm, td_blend=td_sm, root_z=p.z, glide_blend=g_bl)
         key_bone("Root", f, rdeg, loc=(p.x, p.y, p.z))
         f += 0.5
 
@@ -1649,13 +1709,15 @@ def stage_scene(arm, idle_group, fly_group, lm, trajectory_pos, p_land, fwd_land
             lc_s.volume = 0.80; lc_s.keyframe_insert(data_path="volume", frame=390)
             lc_s.volume = 0.0;  lc_s.keyframe_insert(data_path="volume", frame=DEMO_END_FRAME)
         if flap_audio and flap_audio.is_file():
-            to_s = strips.new_sound(name="Bird_Takeoff_SFX", filepath=str(flap_audio), channel=2, frame_start=102 - 24)
-            to_s.frame_offset_start = 24; to_s.frame_final_end = 216
+            trim_f = int(lm.get("takeoff_trim_frames", 24))
+            to_s = strips.new_sound(name="Bird_Takeoff_SFX", filepath=str(flap_audio), channel=2, frame_start=102 - trim_f)
+            to_s.frame_offset_start = trim_f; to_s.frame_final_end = 216
             to_s.volume = 1.0;  to_s.keyframe_insert(data_path="volume", frame=102)
             to_s.volume = 0.85; to_s.keyframe_insert(data_path="volume", frame=198)
             to_s.volume = 0.0;  to_s.keyframe_insert(data_path="volume", frame=216)
-            lf_s = strips.new_sound(name="Bird_LandingFlaps_SFX", filepath=str(flap_audio), channel=3, frame_start=212 - 36)
-            lf_s.frame_offset_start = 36; lf_s.frame_final_end = 242
+            lf_off = min(trim_f + 12, max(0, trim_f + 8))
+            lf_s = strips.new_sound(name="Bird_LandingFlaps_SFX", filepath=str(flap_audio), channel=3, frame_start=212 - lf_off)
+            lf_s.frame_offset_start = lf_off; lf_s.frame_final_end = 242
             lf_s.volume = 0.0;  lf_s.keyframe_insert(data_path="volume", frame=212)
             lf_s.volume = 0.92; lf_s.keyframe_insert(data_path="volume", frame=218)
             lf_s.volume = 0.88; lf_s.keyframe_insert(data_path="volume", frame=236)
