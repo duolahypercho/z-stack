@@ -20,9 +20,11 @@
       "args": ["-y", "mcp-remote", "https://mcp.fal.ai/mcp-relay"]
     },
     "elevenlabs": {
+      "type": "http",
       "url": "https://api.elevenlabs.io/v1/mcp"
     },
     "elevenlabs-creative": {
+      "type": "http",
       "url": "https://api.elevenlabs.io/v1/mcp-creative"
     },
     "elevenlabs-local": {

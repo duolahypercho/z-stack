@@ -84,7 +84,7 @@ End-to-end 3D bird creation, rigging, animation, and HD demo video pipeline in B
 - **`--style`** (default: `photorealistic`): locks the art style across all 8 orthographic views (`photorealistic`, `stylized`, `low-poly`, `anime`, `clay`, or custom).
 - **`--creator`** (default: `off`): choose `tripo` (Tripo AI), `meshy` (Meshy AI), or `fal` (fal.ai) via MCP or CLI to auto-generate both GLBs; when `off`, the skill generates all 8 aligned turnaround PNGs (4 open-wing + 4 closed-wing, displayed inline) and waits for your open-wing and closed-wing meshes.
 - **`--animations`** (default: `ask`): asks before rigging whether to use the bundled 52-bone universal avian skeleton (`Bird_Rig`) and 6-action suite (`Bird_Idle`, `Bird_Walk`, `Bird_Fly`, `Bird_Land`, `Bird_Eat`, `Bird_Walk_And_Fly` with natural blinking, split beak, takeoff/landing mesh swaps, and ground pecking) or generate custom animations.
-- **`--audio-creator`** (default: `ask`): asks whether to synthesize species-matched bird call & wing-flap SFX automatically via **ElevenLabs** (official hosted OAuth MCP `https://api.elevenlabs.io/v1/mcp` with zero API key needed, or `ELEVENLABS_API_KEY` REST CLI) or **fal.ai** (`FAL_KEY` / `elevenlabs/sound-effects/v3`), use your own `.mp3`/`.wav`, or run silent procedural timing.
+- **`--audio-creator`** (default: `ask`): asks whether to synthesize species-matched bird call & wing-flap SFX automatically via **ElevenLabs** (bundled directly in `z-stack` via hosted OAuth MCP `https://api.elevenlabs.io/v1/mcp` — zero API keys or local runtimes required — or `ELEVENLABS_API_KEY` REST CLI) or **fal.ai** (`FAL_KEY` / `elevenlabs/sound-effects/v3`), use your own `.mp3`/`.wav`, or run silent procedural timing.
 
 Connect optional 3D & audio creators via **MCP** (Claude Code, `z-stack`, Antigravity, Cursor) or **CLI** in one command:
 
@@ -123,6 +123,9 @@ Then start a new session and run `/z-stack:ui-demo`, `/z-stack:evidence`, `/z-st
 .claude-plugin/marketplace.json     marketplace entry
 plugins/z-stack/
   .claude-plugin/plugin.json
+  .mcp.json                         bundled ElevenLabs OAuth MCP (Claude Code)
+  plugin.json                       native plugin manifest (Antigravity)
+  mcp_config.json                   bundled ElevenLabs OAuth MCP (Antigravity)
   skills/ui-demo/SKILL.md           options to pick from, before building
   skills/ui-demo/scripts/           scaffold.py, template.html, serve.py
   skills/evidence/SKILL.md          the workflow

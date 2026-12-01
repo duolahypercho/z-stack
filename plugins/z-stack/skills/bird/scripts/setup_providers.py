@@ -232,6 +232,9 @@ def merge_mcp_json(mcp_path: Path, provider_keys: list[str], api_key: str | None
         p = PROVIDERS[pk]
         mk = p["mcp_key"]
         entry = json.loads(json.dumps(tmpl_servers[mk]))
+        # Antigravity mcp_config.json uses `serverUrl` for Streamable HTTP; Claude .mcp.json requires `type: "http"` + `url`
+        if mcp_path.name == "mcp_config.json" and "url" in entry:
+            entry = {"serverUrl": entry["url"]}
         env_var = p["env_var"]
         if api_key and len(provider_keys) == 1 and env_var and "env" in entry and env_var in entry["env"]:
             entry["env"][env_var] = api_key
