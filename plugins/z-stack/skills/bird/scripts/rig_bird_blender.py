@@ -181,6 +181,7 @@ def measure_head_beak_eye(cos: np.ndarray, target_h: float, S: float, eye_offset
         "beak_tip_y": beak_tip_y,
         "beak_tip_z": beak_tip_z,
         "beak_base_y": beak_base_y,
+        "max_skull_half_w": max_skull_half_w,
         "bill_len": bill_len,
         "bill_profile": bill_profile,
         "base_z_min": base_z_min,
@@ -495,13 +496,13 @@ def build_universal_bird_armature(lm: dict):
             continue
         name = b.name
         if any(k in name for k in ("Pelvis", "Spine", "Chest")):
-            b.head_radius, b.tail_radius, b.envelope_distance = 0.068 * S, 0.068 * S, 0.16 * S
+            b.head_radius, b.tail_radius, b.envelope_distance = 0.064 * S, 0.064 * S, 0.115 * S
         elif any(k in name for k in ("Neck", "Head")):
-            b.head_radius, b.tail_radius, b.envelope_distance = 0.045 * S, 0.045 * S, 0.11 * S
+            b.head_radius, b.tail_radius, b.envelope_distance = 0.045 * S, 0.045 * S, 0.10 * S
         elif "Beak" in name:
             b.head_radius, b.tail_radius, b.envelope_distance = 0.020 * S, 0.012 * S, 0.05 * S
         elif any(k in name for k in ("Wing", "Clavicle", "Feather")):
-            b.head_radius, b.tail_radius, b.envelope_distance = 0.045 * S, 0.038 * S, 0.14 * S
+            b.head_radius, b.tail_radius, b.envelope_distance = 0.040 * S, 0.034 * S, 0.095 * S
         elif "Tail" in name:
             b.head_radius, b.tail_radius, b.envelope_distance = 0.038 * S, 0.032 * S, 0.11 * S
         elif any(k in name for k in ("Toe", "Foot")):
@@ -1405,17 +1406,20 @@ def split_beak_and_lock_cranium(bird, head_lm: dict, target_h: float, S: float):
     vg_u = bird.vertex_groups["Beak_Upper"]
     vg_l = bird.vertex_groups["Beak_Lower"]
 
-    # Rigid cranium lock around eyes & crown with C1 smooth blend into upper neck
+    # Rigid cranium lock strictly inside the HEAD cylinder (never hijack raised open wings at Z > 0.815*H!)
     z_pure = 0.875 * target_h
     z_blend = 0.815 * target_h
-    pure_head = np.nonzero((all_cos[:, 2] >= z_pure) & (part_vals == 0))[0].tolist()
+    head_max_x = max(0.080 * S, head_lm.get("max_skull_half_w", 0.055 * S) * 1.28)
+    head_max_y = head_lm["head_center_y"] + 0.095 * S
+    in_head_xy = (np.abs(all_cos[:, 0]) < head_max_x) & (all_cos[:, 1] < head_max_y)
+    pure_head = np.nonzero(in_head_xy & (all_cos[:, 2] >= z_pure) & (part_vals == 0))[0].tolist()
     if pure_head:
         for vg in bird.vertex_groups:
             vg.remove(pure_head)
         vg_h.add(pure_head, 1.0, 'REPLACE')
 
     vgs_by_idx = {vg.index: vg for vg in bird.vertex_groups}
-    neck_blend = np.nonzero((all_cos[:, 2] > z_blend) & (all_cos[:, 2] < z_pure) & (part_vals == 0))[0]
+    neck_blend = np.nonzero(in_head_xy & (all_cos[:, 2] > z_blend) & (all_cos[:, 2] < z_pure) & (part_vals == 0))[0]
     for idx in neck_blend.tolist():
         v = mesh.vertices[idx]
         tz = max(0.0, min(1.0, (v.co.z - z_blend) / max(z_pure - z_blend, 1e-6)))
@@ -1454,6 +1458,48 @@ def split_beak_and_lock_cranium(bird, head_lm: dict, target_h: float, S: float):
                 vg_u.add([idx], t, 'REPLACE')
             if 1.0 - t > 1e-4:
                 vg_h.add([idx], 1.0 - t, 'REPLACE')
+
+
+def clean_fly_wing_weights(bird_fly, arm, lm: dict):
+    """Strip stray torso/head/leg envelope bleed off the outstretched wings on Bird_Mesh_Fly
+    so EVERY wing feather moves cleanly and rigidly with its wing chain (zero frozen shoulders!).
+    """
+    S = lm["scale"]
+    target_h = lm["height"]
+    cos = get_mesh_coords(bird_fly)
+    wing_x_cut = max(0.125 * S, lm["wing_pts"][0][0] * 1.15)
+    outer_clav_cut = max(0.175 * S, lm["wing_pts"][1][0] * 0.90)
+
+    is_wing_z = cos[:, 2] > 0.16 * target_h
+    left_wing = np.nonzero((cos[:, 0] > wing_x_cut) & is_wing_z)[0].tolist()
+    right_wing = np.nonzero((cos[:, 0] < -wing_x_cut) & is_wing_z)[0].tolist()
+    left_outer = np.nonzero((cos[:, 0] > outer_clav_cut) & is_wing_z)[0].tolist()
+    right_outer = np.nonzero((cos[:, 0] < -outer_clav_cut) & is_wing_z)[0].tolist()
+
+    wing_prefixes = ("Clavicle", "Wing_", "Feather_")
+    for vg in bird_fly.vertex_groups:
+        is_wing_l = vg.name.endswith(".L") and vg.name.startswith(wing_prefixes)
+        is_wing_r = vg.name.endswith(".R") and vg.name.startswith(wing_prefixes)
+        if not is_wing_l and left_wing:
+            vg.remove(left_wing)
+        if not is_wing_r and right_wing:
+            vg.remove(right_wing)
+    if left_outer and "Clavicle.L" in bird_fly.vertex_groups:
+        bird_fly.vertex_groups["Clavicle.L"].remove(left_outer)
+    if right_outer and "Clavicle.R" in bird_fly.vertex_groups:
+        bird_fly.vertex_groups["Clavicle.R"].remove(right_outer)
+
+    # Re-bind any wing edge vertex that became unweighted strictly to its nearest wing bone!
+    fix_unweighted_vertices(bird_fly, arm)
+
+    # Verify zero outer wing vertices remain attached to Head!
+    vg_h_idx = bird_fly.vertex_groups["Head"].index
+    hijacked = sum(
+        1 for i in (left_wing + right_wing)
+        if any(g.group == vg_h_idx and g.weight > 0.01 for g in bird_fly.data.vertices[i].groups)
+    )
+    assert hijacked == 0, f"Bird_Mesh_Fly still has {hijacked} wing vertices bound to Head!"
+    print(f"  [Bird_Mesh_Fly] Cleaned wing weights (L={len(left_wing):,}, R={len(right_wing):,}, hijacked_by_head=0!)")
 
 
 def add_inner_mouth_for_mesh(arm, head_lm: dict, S: float, suffix: str) -> list[bpy.types.Object]:
@@ -1906,6 +1952,7 @@ def main():
     bpy.ops.object.parent_set(type='ARMATURE_ENVELOPE')
     fix_unweighted_vertices(bird_fly, arm)
     split_beak_and_lock_cranium(bird_fly, lm["head_fly"], lm["height"], lm["scale"])
+    clean_fly_wing_weights(bird_fly, arm, lm)
 
     # 5. Add matched Idle & Fly inner mouths + auto-colored contoured eyelids
     mouth_idle = add_inner_mouth_for_mesh(arm, lm["head_idle"], lm["scale"], "Idle")
