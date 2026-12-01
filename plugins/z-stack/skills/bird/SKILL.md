@@ -256,25 +256,27 @@ Run everything deterministically in headless Blender (fast even on 2.5M-vertex m
    - Binds `Bird_Mesh_Idle` with wing bones disabled (zero closed-wing distortion) and `Bird_Mesh_Fly` to all 47 deforming bones; fixes any out-of-envelope vertices (`0` unweighted vertices verified by assertion).
    - Applies C1-smooth rigid cranium `Head` weighting (zero eyelid drift during head turns, zero cheek seam), surgically splits upper/lower beak with tucked inner mouth/palate/tongue, and constructs pinch-free hinge-axis matte eyelids matched to the bird's sampled head plumage color.
    - Solves exact zero-foot-slip ground-pecking kinematics for this bird's leg/neck proportions and scatters golden bread crumbs/seeds directly under each peck strike (vanishing as the beak grabs them).
-   - Saves `<slug>_rigged.blend` and renders **5 visual QA critique sheets**:
+   - Saves `<slug>_rigged.blend` and renders **7 visual QA critique sheets**:
      - `critique_6angles.png` (6-angle closed-wing turnaround)
      - `critique_eye_blink.png` (macro eye open / half / closed + open beak)
      - `critique_takeoff.png` (pre-takeoff crouch → launch mesh swap → wingbeat)
+     - `critique_flight.png` (**sharp, motion-blur-OFF 12-frame mid-flight strip** across climb, upstrokes, downstrokes, soaring glides, banking, and approach)
+     - `critique_wing_deform.png` (**sharp, motion-blur-OFF close-up wing-stress sheet** across deep downstrokes & high upstrokes to expose any frozen/hijacked feathers or shoulder shelves)
      - `critique_landing.png` (flared air-braking descent → touchdown swap)
      - `critique_eating.png` (spot crumbs → peck contact → chew/swallow)
 
-3. **Visually inspect ALL 5 critique sheets** with your file-reading tool before rendering the video. Reject and fix any issue (never ship defective renders):
-   - Unweighted stretching tail/wingtips → check `fix_unweighted_vertices` log (`0 remaining`).
-   - Eyelids offset from iris, poking out when open, or wrong feather tint → pass `--eye-offset dx,dy,dz`, `--eye-scale s`, or `--lid-color r,g,b` and re-run `rig_bird_blender.py`.
-   - Inner mouth/liner poking under closed chin → adjust `--beak-split-z` / chin inset and re-run.
-   - Feet sinking or floating during landing/pecking → adjust crouch offset and re-run.
-   - Forward orientation flipped (`+Y` instead of `-Y`) → pass `--rotate-open-z 180` or `--rotate-closed-z 180` and re-run.
+3. **Actively critique ALL 7 critique sheets** with your file-reading tool before rendering the video. Write down any defect you spot and fix it before proceeding (never gloss over flaws or ship defective renders):
+   - **Wing skinning / frozen feathers (`critique_wing_deform.png` + `critique_flight.png`):** Check that EVERY leading-edge, shoulder, secondary, and primary feather curves continuously from torso to fingertip on both peak downstroke and peak upstroke—zero rigid coat-hanger shelf (verify `hijacked_by_head=0` and `0` unweighted vertices), zero primary/secondary V-split.
+   - **Flight posture & legs (`critique_flight.png`):** Body should streamline horizontally into climb/cruise (not hovering upright vertically), wings should hold flat/wide during glides (not frozen mid-downstroke), and legs should tuck sleekly under the belly/tail in flight and extend smoothly on landing flare.
+   - **Eyelids & beak (`critique_eye_blink.png`):** Eyelids dead-center on the real eyeball, zero poke-through when open, clean thick lower mandible, zero hanging inner palate or throat pinholes, zero overhanging upper-tip tear. Pass `--eye-offset dx,dy,dz`, `--eye-scale s`, or `--lid-color r,g,b` and re-run if needed.
+   - **Ground contact & eating (`critique_6angles.png`, `critique_eating.png`, `critique_landing.png`):** Feet planted firmly with zero leg-splitting or floor penetration, beak tip gently kissing crumbs (`beakZ ≈ +10–20 mm`) rather than burying underground.
+   - **Forward orientation:** If either mesh faces `+Y` instead of `-Y`, pass `--rotate-open-z 180` or `--rotate-closed-z 180` and re-run.
 
 ---
 
 ## 7. Render HD Demo Video & Hand Off
 
-Once all 5 critique sheets pass visual inspection, render the full `1280×720 @ 24 fps` EEVEE demo video (with motion blur and optional synced stereo AAC audio) plus an uncropped 6-frame verification contact sheet:
+Once all 7 critique sheets pass visual inspection, render the full `1280×720 @ 24 fps` EEVEE demo video (with motion blur and optional synced stereo AAC audio) plus an uncropped 6-frame verification contact sheet:
 
 ```bash
 /Applications/Blender.app/Contents/MacOS/Blender --background --python \
@@ -301,5 +303,5 @@ Once all 5 critique sheets pass visual inspection, render the full `1280×720 @ 
 - Never fold a single open-wing mesh for idle/walk when a dual-mesh closed-wing turnaround can be generated cleanly.
 - Never pass a closed-wing image into open-wing T-pose side-view generation.
 - Never guess or fabricate provider installations—always check with `setup_providers.py --check`, respect `--creator off` by waiting for the user's meshes, and ask before rigging whether they want the built-in animations or custom ones.
-- Never claim visual quality without opening and visually inspecting every turnaround image, all 5 critique sheets, and the final video contact sheet.
+- Never claim visual quality without opening and visually inspecting every turnaround image, all 7 critique sheets (including sharp motion-blur-OFF `critique_flight.png` and `critique_wing_deform.png`), and the final video contact sheet.
 - Keep user project git repositories clean unless explicitly asked to save assets into the repository.

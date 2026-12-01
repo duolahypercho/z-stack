@@ -1892,6 +1892,24 @@ def render_critique_sheets(arm, lm: dict, out_dir: Path):
             render_tile(prev_cam, None, None, None, 640, 360, fp); ps.append(fp)
         stitch(ps, 2, 2, out_dir / name)
 
+    # 6 & 7. SHARP (motion-blur OFF!) Mid-Flight 12-Frame Strip & Close-Up Wing-Deformation Stress Sheet
+    # Critical QA gate: motion blur can mask frozen shoulder/leading-edge vertices, split primary/secondary
+    # V-notches, vertical climb hover, or dangling flight legs — inspect both sheets sharp before rendering MP4!
+    scene.render.use_motion_blur = False
+    pf = []
+    for fr in (108, 112, 116, 122, 130, 140, 152, 166, 180, 196, 212, 224):
+        scene.frame_set(fr)
+        fp = tmp_dir / f"flight_{fr}.png"
+        render_tile(prev_cam, None, None, None, 480, 270, fp); pf.append(fp)
+    stitch(pf, 4, 3, out_dir / "critique_flight.png")
+
+    pw = []
+    for fr in (228, 231, 234, 236):
+        scene.frame_set(fr)
+        fp = tmp_dir / f"wing_deform_{fr}.png"
+        render_tile(prev_cam, None, None, None, 640, 360, fp); pw.append(fp)
+    stitch(pw, 2, 2, out_dir / "critique_wing_deform.png")
+
     bpy.data.objects.remove(tmp_cam, do_unlink=True)
     bpy.data.cameras.remove(tmp_cam_data, do_unlink=True)
     scene.camera = prev_cam; arm.animation_data.action = prev_action
@@ -1985,7 +2003,7 @@ def main():
 
     if not args.skip_critiques:
         render_critique_sheets(arm, lm, args.out_dir)
-        print(f"Finished rigging + 5 critique sheets in {time.time() - t0:.1f}s")
+        print(f"Finished rigging + 7 critique sheets in {time.time() - t0:.1f}s")
 
 
 if __name__ == "__main__":

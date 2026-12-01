@@ -7,7 +7,7 @@
       "name": "z-stack",
       "source": "./plugins/z-stack",
       "description": "Proof-first workflows. z-stack:ui-demo builds one demo site with every design option side by side, each a working prototype, to pick from before building; z-stack:evidence captures before and after screenshots; z-stack:pr-evidence puts screenshots or charts from real measurements on a pull request; z-stack:bird generates dual-pose 4-view bird turnarounds, rigs both meshes in Blender with blinking and full animations, and renders an HD demo video.",
-      "version": "0.6.4"
+      "version": "0.6.5"
     }
   ]
 }
