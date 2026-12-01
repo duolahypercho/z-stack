@@ -99,14 +99,30 @@ python3 scripts/setup_providers.py --uninstall meshy --target zstack
 
 ### 4. ElevenLabs (`--audio-creator elevenlabs`) — Sound Effects SFX
 - **Best for:** Synthesizing species-specific bird calls (e.g., crow caw, pigeon coo, hawk screech) and crisp takeoff wing-flaps directly from text prompts.
-- **Environment variable:** `ELEVENLABS_API_KEY` (from [elevenlabs.io](https://elevenlabs.io))
-- **Official MCP (`elevenlabs/elevenlabs-mcp`):**
-  ```bash
-  pip install elevenlabs-mcp
-  # or one-command connect via setup_providers.py:
-  python3 scripts/setup_providers.py --install elevenlabs --mode both --api-key YOUR_KEY
-  ```
-- **Zero-dependency REST CLI:** `scripts/generate_audio.py --provider elevenlabs` calls `POST https://api.elevenlabs.io/v1/sound-generation` directly with `ELEVENLABS_API_KEY`.
+- **Recommended — Official Hosted OAuth MCP (Zero API Key, Zero `uvx`/`node` Needed!):**
+  - **Hosted Streamable HTTP URL:** `https://api.elevenlabs.io/v1/mcp` *(or creative-only: `https://api.elevenlabs.io/v1/mcp-creative`)*
+  - **Claude Code:**
+    ```bash
+    claude mcp add --transport http -s user elevenlabs https://api.elevenlabs.io/v1/mcp
+    # Then run `/mcp` in Claude Code to complete one-click browser OAuth login!
+    ```
+  - **Antigravity (`~/.gemini/config/mcp_config.json`) / Cursor (`~/.cursor/mcp.json`):**
+    ```json
+    {
+      "mcpServers": {
+        "elevenlabs": {
+          "url": "https://api.elevenlabs.io/v1/mcp"
+        }
+      }
+    }
+    ```
+    Then sign in via browser OAuth (**Additional Options `...` > MCP Servers** in Antigravity, or MCP settings in Cursor).
+  - **One-command setup via `setup_providers.py`:**
+    ```bash
+    python3 scripts/setup_providers.py --install elevenlabs --mode mcp --target auto
+    ```
+- **Alternative — Zero-Dependency REST CLI (API Key):**
+  - Export `ELEVENLABS_API_KEY` (from [elevenlabs.io](https://elevenlabs.io)) and run `scripts/generate_audio.py --provider elevenlabs`, which calls `POST https://api.elevenlabs.io/v1/sound-generation` directly using Python's standard library.
 - **fal.ai Audio Alternative (`--audio-creator fal`):** `scripts/generate_audio.py --provider fal` calls `elevenlabs/sound-effects/v3` (or `--fal-audio-model fal-ai/stable-audio-25/text-to-audio`) using `FAL_KEY`!
 
 ---

@@ -2,21 +2,22 @@
 Universal Dual-Mesh 3D Bird Auto-Rigger, Blinking Eyelids, Split Beak,
 Animations & Visual QA Pipeline for `/z-stack:bird` (Blender 4.2+ / 5.x).
 
+Species-adaptive auto-fitting (works across short-billed & long-billed birds,
+upright T-pose vs forward-leaning closed-wing idle postures, tall & short legs,
+and varied wing elevations):
+  - Aligns Bird_Mesh_Idle and Bird_Mesh_Fly at the feet (Z_min=0, foot_y matched)
+    so legs/feet share exact ground contact with zero swap jump and zero peck tearing.
+  - Auto-measures leg shafts, wing 3D spine (Y,Z vs X), beak length/base/seam,
+    orbital eye sockets, and head plumage color directly from both imported meshes.
+  - Creates matched Idle/Fly eyelid + inner-mouth shells parented to the same
+    52-bone universal `Bird_Rig` bones and visibility-synced with each mesh.
+
 Run via headless Blender:
   blender --background --python rig_bird_blender.py -- \
     --open-glb <open_wings.glb> \
     --closed-glb <closed_wings.glb> \
     --out-dir <output_dir> \
     --slug <species_slug>
-
-Outputs in <out-dir>:
-  - <slug>_skeleton.blend & <slug>_skeleton.glb   (52-bone Bird_Rig + actions only, no mesh)
-  - <slug>_rigged.blend                           (dual-mesh rigged scene ready for demo render / editing)
-  - critique_6angles.png                          (6-angle closed-wing turnaround)
-  - critique_eye_blink.png                        (macro eye open/half/closed + open beak)
-  - critique_takeoff.png                          (crouch -> takeoff launch mesh swap -> wingbeat)
-  - critique_landing.png                          (air-braking flare -> touchdown mesh swap)
-  - critique_eating.png                           (spot crumbs -> peck contact -> chew/swallow)
 """
 
 from __future__ import annotations
@@ -30,10 +31,12 @@ import math
 from math import atan2, cos, degrees, hypot, radians, sin
 from mathutils import Vector
 import numpy as np
-import os
 from pathlib import Path
 import sys
 import time
+
+
+DEMO_END_FRAME = 396  # 16.5s @ 24 fps
 
 
 def parse_args():
@@ -76,7 +79,6 @@ def import_mesh(path: Path, name: str) -> bpy.types.Object:
     new_objs = [o for o in (set(bpy.data.objects) - before) if o.type == 'MESH']
     if not new_objs:
         raise RuntimeError(f"No mesh objects found in {path}")
-    # Join multi-part meshes into one clean bindable mesh
     if len(new_objs) > 1:
         bpy.ops.object.select_all(action='DESELECT')
         for o in new_objs:
@@ -85,7 +87,6 @@ def import_mesh(path: Path, name: str) -> bpy.types.Object:
         bpy.ops.object.join()
     obj = new_objs[0]
     obj.name = name
-    # Remove any empty/non-mesh parent wrappers while preserving world transform
     bpy.ops.object.select_all(action='DESELECT')
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
@@ -105,10 +106,106 @@ def get_mesh_coords(obj: bpy.types.Object) -> np.ndarray:
     return cos.reshape((n, 3))
 
 
-def normalize_and_align_meshes(bird_fly: bpy.types.Object, bird_idle: bpy.types.Object, target_h: float, rot_open_z: float, rot_closed_z: float) -> dict:
-    """Normalize both meshes to standing crown height `target_h`, Z_min=0, centered X=0, facing -Y,
-    and align Bird_Mesh_Idle's beak/head directly onto Bird_Mesh_Fly's coordinate space!
+def measure_head_beak_eye(cos: np.ndarray, target_h: float, S: float, eye_offset: Vector, eye_scale: float) -> dict:
+    """Measure exact beak tip, skull-to-beak junction, curved bill profile, and left/right eye sockets.
+
+    Uses width-normalized skull proportions (0.50 & 0.62 of `max_skull_half_w`) so both narrow-skulled
+    short-billed birds (pigeons, finches) and wide-skulled heavy-billed birds (crows, eagles, parrots)
+    land their eyelids dead-center on the real eyeballs and split their beak along the true commissure.
     """
+    upper = cos[cos[:, 2] > 0.72 * target_h]
+    beak_tip_y = float(upper[:, 1].min())
+    tip_pts = upper[upper[:, 1] < beak_tip_y + 0.008 * S]
+    beak_tip_z = float(tip_pts[:, 2].mean()) if len(tip_pts) else 0.85 * target_h
+    tip_z_min = float(tip_pts[:, 2].min()) if len(tip_pts) else beak_tip_z - 0.008 * S
+    tip_z_max = float(tip_pts[:, 2].max()) if len(tip_pts) else beak_tip_z + 0.008 * S
+
+    # Measure cranium width strictly near the UPPER head (z > 0.90*H, excluding wide neck/shoulders!)
+    cranium = cos[cos[:, 2] > 0.90 * target_h]
+    max_skull_half_w = float(np.percentile(np.abs(cranium[:, 0]), 99.5)) if len(cranium) else 0.044 * S
+    max_skull_half_w = max(0.036 * S, min(0.070 * S, max_skull_half_w))
+
+    # Scan backward (+Y) from beak tip for mouth gape corner (|X| > 0.028*S, universal beak-to-face step)
+    beak_base_y = beak_tip_y + 0.055 * S
+    for y0 in np.linspace(beak_tip_y, beak_tip_y + 0.17 * S, 48):
+        m = (cos[:, 2] > 0.78 * target_h) & (np.abs(cos[:, 1] - y0) < 0.004 * S)
+        if np.any(m) and float(np.percentile(np.abs(cos[m, 0]), 99)) > 0.028 * S:
+            beak_base_y = float(y0)
+            break
+
+    bill_len = max(0.035 * S, beak_base_y - beak_tip_y)
+
+    # Sample curved bill cross-section profile (y, z_min, z_max) from beak tip to beak_base_y
+    bill_profile = []
+    for y0 in np.linspace(beak_tip_y + 0.004 * S, beak_base_y, 16):
+        m = (cos[:, 2] > 0.76 * target_h) & (np.abs(cos[:, 1] - y0) < 0.006 * S) & (np.abs(cos[:, 0]) < 0.55 * max_skull_half_w)
+        if np.any(m):
+            bill_profile.append((float(y0), float(cos[m, 2].min()), float(cos[m, 2].max())))
+
+    # Measure beak Z bounds just forward of beak_base_y (clean bill cross-section, before chin drops)
+    y_qbase = beak_base_y - 0.012 * S
+    m_base = (cos[:, 2] > 0.76 * target_h) & (np.abs(cos[:, 1] - y_qbase) < 0.008 * S) & (np.abs(cos[:, 0]) < 0.55 * max_skull_half_w)
+    if np.any(m_base):
+        base_z_min = float(cos[m_base, 2].min())
+        base_z_max = float(cos[m_base, 2].max())
+        base_half_w = float(np.abs(cos[m_base, 0]).max())
+    else:
+        base_z_min, base_z_max, base_half_w = beak_tip_z - 0.010 * S, beak_tip_z + 0.025 * S, 0.016 * S
+
+    # Universal avian eye position: ~29mm*S behind beak_base_y, strictly inside upper orbital band [0.928..0.950]*H!
+    eye_y = beak_base_y + 0.029 * S
+    best_z, best_x = 0.938 * target_h, 0.036 * S
+    for z0 in np.linspace(0.926 * target_h, 0.952 * target_h, 11):
+        m = (cos[:, 0] > 0.015 * S) & (np.abs(cos[:, 1] - eye_y) < 0.008 * S) & (np.abs(cos[:, 2] - z0) < 0.004 * S)
+        if np.any(m):
+            xm = float(np.percentile(cos[m, 0], 99))
+            if xm > best_x:
+                best_x, best_z = xm, float(z0)
+    eye_z = max(0.928 * target_h, min(0.948 * target_h, best_z))
+
+    m_el = (cos[:, 0] > 0.015 * S) & (np.abs(cos[:, 1] - eye_y) < 0.010 * S) & (np.abs(cos[:, 2] - eye_z) < 0.008 * S)
+    m_er = (cos[:, 0] < -0.015 * S) & (np.abs(cos[:, 1] - eye_y) < 0.010 * S) & (np.abs(cos[:, 2] - eye_z) < 0.008 * S)
+    apex_l = float(np.percentile(cos[m_el, 0], 99.5)) if np.any(m_el) else 0.039 * S
+    apex_r = float(np.percentile(-cos[m_er, 0], 99.5)) if np.any(m_er) else 0.039 * S
+
+    r_xz = 0.0128 * S * eye_scale
+    r_y = 0.0142 * S * eye_scale
+    ec_l = Vector((apex_l + 0.0010 * S - r_xz, eye_y, eye_z)) + eye_offset
+    ec_r = Vector((-(apex_r + 0.0010 * S - r_xz), eye_y, eye_z - 0.0003 * S)) + Vector((-eye_offset.x, eye_offset.y, eye_offset.z))
+
+    # Mouth seam Z at base and tip (~43% up from bill bottom gives a realistic thick lower mandible)
+    seam_base_z = base_z_min + 0.43 * (base_z_max - base_z_min)
+    seam_tip_z = tip_z_min + 0.43 * (tip_z_max - tip_z_min)
+
+    return {
+        "beak_tip_y": beak_tip_y,
+        "beak_tip_z": beak_tip_z,
+        "beak_base_y": beak_base_y,
+        "bill_len": bill_len,
+        "bill_profile": bill_profile,
+        "base_z_min": base_z_min,
+        "base_z_max": base_z_max,
+        "base_half_w": base_half_w,
+        "tip_z_min": tip_z_min,
+        "tip_z_max": tip_z_max,
+        "seam_base_z": seam_base_z,
+        "seam_tip_z": seam_tip_z,
+        "eye_y": eye_y,
+        "eye_z": eye_z,
+        "eye_center_l": ec_l,
+        "eye_center_r": ec_r,
+        "eye_r_xz": r_xz,
+        "eye_r_y": r_y,
+        "head_center_y": beak_base_y + 0.055 * S,
+    }
+
+
+def normalize_and_align_meshes(bird_fly: bpy.types.Object, bird_idle: bpy.types.Object, target_h: float, rot_open_z: float, rot_closed_z: float, eye_offset: Vector, eye_scale: float) -> dict:
+    """Normalize both meshes to standing crown height `target_h`, Z_min=0, X=0, facing -Y,
+    and align Bird_Mesh_Idle's FOOT CENTROID Y directly onto Bird_Mesh_Fly's foot centroid!
+    """
+    S = target_h / 0.551727
+
     def prep(obj, rot_z_deg):
         bpy.ops.object.select_all(action='DESELECT')
         obj.select_set(True)
@@ -117,7 +214,6 @@ def normalize_and_align_meshes(bird_fly: bpy.types.Object, bird_idle: bpy.types.
             obj.rotation_euler = (0.0, 0.0, radians(rot_z_deg))
             bpy.ops.object.transform_apply(rotation=True)
         cos = get_mesh_coords(obj)
-        # Auto-orient check: if head-zone (top 22% height) extends farther toward +Y than -Y while lower tail extends -Y, flip 180 deg!
         z_min, z_max = float(cos[:, 2].min()), float(cos[:, 2].max())
         h = max(z_max - z_min, 1e-5)
         if abs(rot_z_deg) < 1e-4:
@@ -132,56 +228,90 @@ def normalize_and_align_meshes(bird_fly: bpy.types.Object, bird_idle: bpy.types.
                 h = max(z_max - z_min, 1e-5)
 
         sc = target_h / h
-        cx = 0.5 * (float(cos[:, 0].min()) + float(cos[:, 0].max()))
         obj.scale = (sc, sc, sc)
         bpy.ops.object.transform_apply(scale=True)
         cos = get_mesh_coords(obj)
         z0 = float(cos[:, 2].min())
         cx = 0.5 * (float(cos[:, 0].min()) + float(cos[:, 0].max()))
-        # Center feet/body Y near 0 on open mesh first
         obj.location = (-cx, 0.0, -z0)
         bpy.ops.object.transform_apply(location=True)
 
     prep(bird_fly, rot_open_z)
     prep(bird_idle, rot_closed_z)
 
-    # Align Bird_Mesh_Fly Y so bbox mid-Y sits at 0 (matches canonical -0.224..+0.224 space)
+    # Center Bird_Mesh_Fly Y symmetrically around 0
     c_fly = get_mesh_coords(bird_fly)
     fly_mid_y = 0.5 * (float(c_fly[:, 1].min()) + float(c_fly[:, 1].max()))
     bpy.ops.object.select_all(action='DESELECT')
-    bird_fly.select_set(True)
-    bpy.context.view_layer.objects.active = bird_fly
+    bird_fly.select_set(True); bpy.context.view_layer.objects.active = bird_fly
     bird_fly.location = (0.0, -fly_mid_y, 0.0)
     bpy.ops.object.transform_apply(location=True)
     c_fly = get_mesh_coords(bird_fly)
 
-    # Align Bird_Mesh_Idle Y by locking its beak tip (min Y in upper head Z > 0.72*H) onto Bird_Mesh_Fly's beak tip!
+    # Align Bird_Mesh_Idle to Bird_Mesh_Fly by FOOT CENTROID Y (keeps legs, ankles, and ground contact locked!)
     c_idle = get_mesh_coords(bird_idle)
-    fly_beak_y = float(c_fly[c_fly[:, 2] > 0.72 * target_h, 1].min())
-    idle_beak_y = float(c_idle[c_idle[:, 2] > 0.72 * target_h, 1].min())
-    dy_idle = fly_beak_y - idle_beak_y
+    mf_fly = (c_fly[:, 2] < 0.028 * S) & (np.abs(c_fly[:, 0]) > 0.015 * S)
+    mf_idle = (c_idle[:, 2] < 0.028 * S) & (np.abs(c_idle[:, 0]) > 0.015 * S)
+    fly_foot_y = float(c_fly[mf_fly, 1].mean()) if np.any(mf_fly) else -0.045 * S
+    idle_foot_y = float(c_idle[mf_idle, 1].mean()) if np.any(mf_idle) else 0.0
+    dy_idle = fly_foot_y - idle_foot_y
     bpy.ops.object.select_all(action='DESELECT')
-    bird_idle.select_set(True)
-    bpy.context.view_layer.objects.active = bird_idle
+    bird_idle.select_set(True); bpy.context.view_layer.objects.active = bird_idle
     bird_idle.location = (0.0, dy_idle, 0.0)
     bpy.ops.object.transform_apply(location=True)
     c_idle = get_mesh_coords(bird_idle)
 
-    # Measure key anatomical landmarks directly from the aligned meshes
+    # Measure head/beak/eye independently for BOTH Idle and Fly meshes!
+    h_idle = measure_head_beak_eye(c_idle, target_h, S, eye_offset, eye_scale)
+    h_fly = measure_head_beak_eye(c_fly, target_h, S, eye_offset, eye_scale)
+
+    # Measure actual leg shaft centerline (+X side, excluding tail via Y < foot_y + 0.11*S)
+    def leg_slice(cos, z_target):
+        m = (cos[:, 0] > 0.020 * S) & (cos[:, 1] < fly_foot_y + 0.11 * S) & (np.abs(cos[:, 2] - z_target) < 0.010 * S)
+        if np.any(m):
+            return (float(cos[m, 0].mean()), float(cos[m, 1].mean()))
+        return None
+
+    def avg_leg(z_target, fallback):
+        a = leg_slice(c_idle, z_target)
+        b = leg_slice(c_fly, z_target)
+        if a and b:
+            return (0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]))
+        return a or b or fallback
+
+    foot_x, foot_mid_y = avg_leg(0.012 * S, (0.058 * S, -0.045 * S))
+    ankle_x, ankle_y = avg_leg(0.030 * S, (foot_x, foot_mid_y + 0.025 * S))
+    hock_x, hock_y = avg_leg(0.095 * S, (foot_x * 0.90, ankle_y + 0.035 * S))
+    knee_x, knee_y = avg_leg(0.155 * S, (foot_x * 0.90, hock_y - 0.015 * S))
+    hip_x, hip_y = (knee_x * 0.98, knee_y + 0.010 * S)
+
+    # Measure front/back toe extents on Idle feet
+    m_toes = (c_idle[:, 0] > 0.015 * S) & (c_idle[:, 2] < 0.025 * S)
+    toe_front_y = float(c_idle[m_toes, 1].min()) if np.any(m_toes) else foot_mid_y - 0.075 * S
+    toe_back_y = float(c_idle[m_toes, 1].max()) if np.any(m_toes) else ankle_y + 0.045 * S
+    toe_min_x = float(c_idle[m_toes, 0].min()) if np.any(m_toes) else foot_x - 0.030 * S
+    toe_max_x = float(c_idle[m_toes, 0].max()) if np.any(m_toes) else foot_x + 0.045 * S
+
+    # Measure actual 3D open-wing spine (meanY, meanZ) on Bird_Mesh_Fly!
     wingspan_half = max(abs(float(c_fly[:, 0].min())), abs(float(c_fly[:, 0].max())))
-    fly_beak_pts = c_fly[(c_fly[:, 2] > 0.72 * target_h) & (c_fly[:, 1] < fly_beak_y + 0.008 * (target_h / 0.5517))]
-    beak_tip_z = float(fly_beak_pts[:, 2].mean()) if len(fly_beak_pts) else 0.847 * target_h
+    def wing_pt(frac_x, fallback_y, fallback_z):
+        x0 = wingspan_half * frac_x
+        m = (np.abs(c_fly[:, 0] - x0) < 0.022 * S) & (c_fly[:, 2] > 0.16 * target_h)
+        if np.any(m):
+            # Weight slightly toward upper leading-mid chord (60th percentile Z) so bone sits cleanly in the wing spar
+            wy = float(np.median(c_fly[m, 1]))
+            wz = float(np.percentile(c_fly[m, 2], 58))
+            w_zmin = float(c_fly[m, 2].min())
+            return (x0, wy, wz, w_zmin)
+        return (x0, fallback_y, fallback_z, fallback_z - 0.08 * S)
 
-    # Sample head plumage linear RGB and orbital skull width right around the eye band on Bird_Mesh_Idle
-    S = target_h / 0.551727
-    eye_y_est = fly_beak_y + 0.084 * S  # ~ -0.140 at S=1.0
-    eye_z_est = 0.929 * target_h        # ~ 0.5126 at S=1.0
-    m_eye_l = (c_idle[:, 0] > 0.015 * S) & (np.abs(c_idle[:, 1] - eye_y_est) < 0.012 * S) & (np.abs(c_idle[:, 2] - eye_z_est) < 0.010 * S)
-    m_eye_r = (c_idle[:, 0] < -0.015 * S) & (np.abs(c_idle[:, 1] - eye_y_est) < 0.012 * S) & (np.abs(c_idle[:, 2] - eye_z_est) < 0.010 * S)
-    eye_apex_l = float(np.percentile(c_idle[m_eye_l, 0], 99.5)) if np.any(m_eye_l) else 0.0388 * S
-    eye_apex_r = float(np.percentile(-c_idle[m_eye_r, 0], 99.5)) if np.any(m_eye_r) else 0.0390 * S
+    w_sh = wing_pt(0.20, -0.02 * S, 0.33 * S)
+    w_el = wing_pt(0.40, -0.01 * S, 0.34 * S)
+    w_wr = wing_pt(0.62, -0.02 * S, 0.35 * S)
+    w_hd = wing_pt(0.83, -0.03 * S, 0.36 * S)
+    w_tp = wing_pt(0.97, -0.04 * S, 0.36 * S)
 
-    # Auto-sample head feather color (converted sRGB -> linear RGB!) from basecolor texture if present
+    # Auto-sample head plumage linear RGB for matte eyelids
     lid_rgb = (0.070, 0.088, 0.115)
     try:
         mat = bird_idle.data.materials[0] if bird_idle.data.materials else None
@@ -206,9 +336,7 @@ def normalize_and_align_meshes(bird_fly: bpy.types.Object, bird_idle: bpy.types.
             uv_l.foreach_get("uv", uvs)
             uvs = uvs.reshape((n_l, 2))
             lv = c_idle[v_idx]
-            # Sample temple/head feathers just above/behind the eye, convert sRGB -> linear RGB,
-            # and blend 30% toward neutral luminance + darken slightly to match shaded matte eyelid skin
-            mf = (lv[:, 2] > 0.945 * target_h) & (lv[:, 2] < 0.985 * target_h) & (np.abs(lv[:, 1] - eye_y_est) < 0.025 * S)
+            mf = (lv[:, 2] > 0.945 * target_h) & (lv[:, 2] < 0.985 * target_h) & (np.abs(lv[:, 1] - h_idle["eye_y"]) < 0.035 * S)
             if np.any(mf):
                 f_uv = uvs[mf]
                 px = np.clip((f_uv[:, 0] % 1.0) * (w - 1), 0, w - 1).astype(np.int32)
@@ -218,43 +346,53 @@ def normalize_and_align_meshes(bird_fly: bpy.types.Object, bird_idle: bpy.types.
                 lum = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
                 lid_rgb = tuple(float(max(0.012, min(0.75, (0.70 * c + 0.30 * lum) * 0.48))) for c in lin)
     except Exception as exc:
-        print(f"  [warn] Could not auto-sample head feather color ({exc}); using neutral slate fallback.")
+        print(f"  [warn] Could not auto-sample head feather color ({exc}); using fallback.")
 
     landmarks = {
         "scale": S,
         "height": target_h,
         "wingspan_half": wingspan_half,
-        "wing_scale_x": wingspan_half / (0.490 * S),
-        "beak_tip_y": fly_beak_y,
-        "beak_tip_z": beak_tip_z,
-        "eye_y": eye_y_est,
-        "eye_z": eye_z_est,
-        "eye_apex_l": eye_apex_l,
-        "eye_apex_r": eye_apex_r,
+        "wing_pts": (w_sh, w_el, w_wr, w_hd, w_tp),
+        "leg": {
+            "hip": (hip_x, hip_y, 0.205 * S),
+            "knee": (knee_x, knee_y, 0.148 * S),
+            "hock": (hock_x, hock_y, 0.090 * S),
+            "ankle": (ankle_x, ankle_y, 0.022 * S),
+            "foot_tip": (foot_x, 0.5 * (ankle_y + toe_front_y), 0.008 * S),
+            "toe_front_y": toe_front_y,
+            "toe_back_y": toe_back_y,
+            "toe_min_x": toe_min_x,
+            "toe_max_x": toe_max_x,
+            "foot_x": foot_x,
+        },
+        "head_idle": h_idle,
+        "head_fly": h_fly,
         "lid_rgb": lid_rgb,
     }
-    print(f"Auto-aligned meshes (H={target_h:.4f}m, S={S:.3f}, wingspan_half={wingspan_half:.4f}m, beak_y={fly_beak_y:.4f}, lid_rgb={[round(c,3) for c in lid_rgb]})")
+    print(
+        f"Auto-aligned meshes (H={target_h:.4f}m, foot_y={fly_foot_y:+.4f}, idle_dy={dy_idle:+.4f}, "
+        f"wingspan_half={wingspan_half:.4f}m, wingZ={w_wr[2]:.3f}, "
+        f"idle_eyeY={h_idle['eye_y']:+.4f}, fly_eyeY={h_fly['eye_y']:+.4f}, "
+        f"lid_rgb={[round(c,3) for c in lid_rgb]})"
+    )
     return landmarks
 
 
 # ---------------------------------------------------------------------------
-# 1. Universal 52-Bone Avian Skeleton (`Bird_Rig`) scaled to species landmarks
+# 1. Universal 52-Bone Avian Skeleton (`Bird_Rig`) auto-fitted to species
 # ---------------------------------------------------------------------------
-def build_universal_bird_armature(lm: dict, eye_offset: Vector, eye_scale: float):
+def build_universal_bird_armature(lm: dict):
     S = lm["scale"]
-    wx = lm["wing_scale_x"]
-    r_xz = 0.0134 * S * eye_scale
-    r_y = 0.0148 * S * eye_scale
-    # Snug orbital center sitting ~1.4mm outside eye apex when closed and >4mm inside skull when open
-    eye_center_l = Vector((lm["eye_apex_l"] + 0.0014 * S - r_xz, lm["eye_y"] + 0.0015 * S, lm["eye_z"])) + eye_offset
-    eye_center_r = Vector((-(lm["eye_apex_r"] + 0.0014 * S - r_xz), lm["eye_y"] + 0.0015 * S, lm["eye_z"] - 0.0004 * S)) + Vector((-eye_offset.x, eye_offset.y, eye_offset.z))
-    lm["eye_center_l"] = eye_center_l
-    lm["eye_center_r"] = eye_center_r
-    lm["eye_r_xz"] = r_xz
-    lm["eye_r_y"] = r_y
+    lg = lm["leg"]
+    hi = lm["head_idle"]
+    hf = lm["head_fly"]
+    w_sh, w_el, w_wr, w_hd, w_tp = lm["wing_pts"]
 
-    def pt(x, y, z, use_wx=False):
-        return (x * S * (wx if use_wx else 1.0), y * S, z * S)
+    # Spine/Neck smoothly runs from measured hip/pelvis up to Idle head center (averaged nicely with Fly)
+    hip_y = lg["hip"][1]
+    head_y = hi["head_center_y"]
+    beak_base_y = hi["beak_base_y"]
+    beak_tip_y = hi["beak_tip_y"]
 
     arm_data = bpy.data.armatures.new("Bird_Rig")
     arm_obj = bpy.data.objects.new("Bird_Rig", arm_data)
@@ -277,61 +415,76 @@ def build_universal_bird_armature(lm: dict, eye_offset: Vector, eye_scale: float
         return b
 
     # Identity-aligned Root
-    add_bone("Root", pt(0.0, 0.0, 0.0), pt(0.0, 0.15, 0.0), deform=False)
+    add_bone("Root", (0.0, 0.0, 0.0), (0.0, 0.15 * S, 0.0), deform=False)
 
-    # Core spine, neck, head, beak
-    add_bone("Pelvis", pt(0, 0.01, 0.16), pt(0, -0.02, 0.23), parent="Root")
-    add_bone("Spine", pt(0, -0.02, 0.23), pt(0, -0.04, 0.30), parent="Pelvis", connected=True)
-    add_bone("Chest", pt(0, -0.04, 0.30), pt(0, -0.07, 0.37), parent="Spine", connected=True)
-    add_bone("Neck_01", pt(0, -0.07, 0.37), pt(0, -0.095, 0.43), parent="Chest", connected=True)
-    add_bone("Neck_02", pt(0, -0.095, 0.43), pt(0, -0.115, 0.48), parent="Neck_01", connected=True)
-    add_bone("Head", pt(0, -0.115, 0.48), pt(0, -0.155, 0.50), parent="Neck_02", connected=True)
-    beak_y = lm["beak_tip_y"]
-    beak_z = lm["beak_tip_z"]
-    add_bone("Beak_Upper", (0.0, beak_y + 0.048 * S, beak_z + 0.020 * S), (0.0, beak_y, beak_z), parent="Head")
-    add_bone("Beak_Lower", (0.0, beak_y + 0.051 * S, beak_z + 0.009 * S), (0.0, beak_y + 0.005 * S, beak_z - 0.007 * S), parent="Head")
+    # Core spine, neck, head, beak fitted directly to species proportions
+    p0 = (0.0, hip_y + 0.020 * S, 0.195 * S)
+    p1 = (0.0, hip_y - 0.010 * S, 0.265 * S)
+    p2 = (0.0, 0.5 * (hip_y + head_y) + 0.015 * S, 0.335 * S)
+    p3 = (0.0, 0.35 * hip_y + 0.65 * head_y, 0.400 * S)
+    p4 = (0.0, 0.15 * hip_y + 0.85 * head_y, 0.450 * S)
+    p5 = (0.0, head_y, 0.490 * S)
+    p6 = (0.0, beak_base_y, 0.502 * S)
 
-    # 4 Eyelid bones (non-deforming on body mesh; eyelid shells parent directly to them)
-    for side, ec, sx in ((".L", eye_center_l, 1.0), (".R", eye_center_r, -1.0)):
+    add_bone("Pelvis", p0, p1, parent="Root")
+    add_bone("Spine", p1, p2, parent="Pelvis", connected=True)
+    add_bone("Chest", p2, p3, parent="Spine", connected=True)
+    add_bone("Neck_01", p3, p4, parent="Chest", connected=True)
+    add_bone("Neck_02", p4, p5, parent="Neck_01", connected=True)
+    add_bone("Head", p5, p6, parent="Neck_02", connected=True)
+
+    # Beak bones span the species' FULL measured bill length!
+    add_bone("Beak_Upper", (0.0, beak_base_y, hi["seam_base_z"] + 0.008 * S), (0.0, beak_tip_y, hi["seam_tip_z"] + 0.004 * S), parent="Head")
+    add_bone("Beak_Lower", (0.0, beak_base_y + 0.003 * S, hi["seam_base_z"] - 0.005 * S), (0.0, beak_tip_y + 0.006 * S, hi["seam_tip_z"] - 0.005 * S), parent="Head")
+
+    # 4 Eyelid bones (hinge at Idle eye center; Idle eyelid shells sit at hi center and Fly shells at hf center)
+    for side, ec, sx in ((".L", hi["eye_center_l"], 1.0), (".R", hi["eye_center_r"], -1.0)):
         add_bone(f"Eyelid_Upper{side}", ec, ec + Vector((0.015 * S * sx, 0.0, 0.0)), parent="Head", deform=False)
         add_bone(f"Eyelid_Lower{side}", ec, ec + Vector((0.015 * S * sx, 0.0, 0.0)), parent="Head", deform=False)
 
-    # Tail
-    add_bone("Tail_Base", pt(0, 0.04, 0.16), pt(0, 0.12, 0.12), parent="Pelvis")
-    add_bone("Tail_Mid", pt(0, 0.12, 0.12), pt(0, 0.18, 0.065), parent="Tail_Base", connected=True)
-    add_bone("Tail_Tip", pt(0, 0.18, 0.065), pt(0, 0.225, 0.03), parent="Tail_Mid", connected=True)
+    # Tail starting right behind pelvis
+    add_bone("Tail_Base", (0.0, p0[1] + 0.035 * S, p0[2] - 0.015 * S), (0.0, p0[1] + 0.115 * S, p0[2] - 0.055 * S), parent="Pelvis")
+    add_bone("Tail_Mid", (0.0, p0[1] + 0.115 * S, p0[2] - 0.055 * S), (0.0, p0[1] + 0.185 * S, p0[2] - 0.105 * S), parent="Tail_Base", connected=True)
+    add_bone("Tail_Tip", (0.0, p0[1] + 0.185 * S, p0[2] - 0.105 * S), (0.0, p0[1] + 0.240 * S, p0[2] - 0.145 * S), parent="Tail_Mid", connected=True)
 
-    def add_lr(base, head, tail, parent_base, connected=False, deform=True, use_wx=False):
+    def add_lr(base, head, tail, parent_base, connected=False, deform=True):
         for side, sx in ((".L", 1.0), (".R", -1.0)):
-            h = pt(head[0] * sx, head[1], head[2], use_wx=use_wx)
-            t = pt(tail[0] * sx, tail[1], tail[2], use_wx=use_wx)
+            h = (head[0] * sx, head[1], head[2])
+            t = (tail[0] * sx, tail[1], tail[2])
             p = f"{parent_base}{side}" if f"{parent_base}{side}" in eb else parent_base
             add_bone(f"{base}{side}", h, t, parent=p, connected=connected, deform=deform)
 
-    add_lr("Tail_Feather", (0.02, 0.10, 0.13), (0.055, 0.21, 0.035), "Tail_Base")
+    add_lr("Tail_Feather", (0.022 * S, p0[1] + 0.095 * S, p0[2] - 0.045 * S), (0.058 * S, p0[1] + 0.215 * S, p0[2] - 0.135 * S), "Tail_Base")
 
-    # Wings scaled horizontally to actual species wingspan!
-    add_lr("Clavicle", (0.025, -0.055, 0.335), (0.095, -0.025, 0.320), "Chest", use_wx=True)
-    add_lr("Wing_Upper", (0.095, -0.025, 0.320), (0.195, -0.015, 0.315), "Clavicle", connected=True, use_wx=True)
-    add_lr("Wing_Forearm", (0.195, -0.015, 0.315), (0.315, -0.025, 0.325), "Wing_Upper", connected=True, use_wx=True)
-    add_lr("Wing_Hand", (0.315, -0.025, 0.325), (0.425, -0.040, 0.340), "Wing_Forearm", connected=True, use_wx=True)
-    add_lr("Wing_Tip", (0.425, -0.040, 0.340), (0.490, -0.055, 0.352), "Wing_Hand", connected=True, use_wx=True)
+    # Wings placed directly along the true measured 3D wing spine of Bird_Mesh_Fly!
+    clav_head = (0.030 * S, p2[1], w_sh[2] * 0.96)
+    add_lr("Clavicle", clav_head, (w_sh[0], w_sh[1], w_sh[2]), "Chest")
+    add_lr("Wing_Upper", (w_sh[0], w_sh[1], w_sh[2]), (w_el[0], w_el[1], w_el[2]), "Clavicle", connected=True)
+    add_lr("Wing_Forearm", (w_el[0], w_el[1], w_el[2]), (w_wr[0], w_wr[1], w_wr[2]), "Wing_Upper", connected=True)
+    add_lr("Wing_Hand", (w_wr[0], w_wr[1], w_wr[2]), (w_hd[0], w_hd[1], w_hd[2]), "Wing_Forearm", connected=True)
+    add_lr("Wing_Tip", (w_hd[0], w_hd[1], w_hd[2]), (w_tp[0], w_tp[1], w_tp[2]), "Wing_Hand", connected=True)
 
-    add_lr("Feather_Sec_01", (0.18, 0.02, 0.30), (0.18, 0.065, 0.215), "Wing_Forearm", use_wx=True)
-    add_lr("Feather_Sec_02", (0.26, 0.01, 0.31), (0.26, 0.045, 0.235), "Wing_Forearm", use_wx=True)
-    add_lr("Feather_Pri_01", (0.34, -0.01, 0.32), (0.36, 0.02, 0.265), "Wing_Hand", use_wx=True)
-    add_lr("Feather_Pri_02", (0.41, -0.03, 0.335), (0.44, -0.01, 0.295), "Wing_Hand", use_wx=True)
+    # Secondary & primary feather bones spanning down to measured wing trailing edge
+    add_lr("Feather_Sec_01", (w_el[0] * 0.92, w_el[1] + 0.025 * S, w_el[2] - 0.015 * S), (w_el[0] * 0.92, w_el[1] + 0.055 * S, max(0.20 * S, w_el[3] + 0.02 * S)), "Wing_Forearm")
+    add_lr("Feather_Sec_02", (0.5 * (w_el[0] + w_wr[0]), w_wr[1] + 0.020 * S, w_wr[2] - 0.015 * S), (0.5 * (w_el[0] + w_wr[0]), w_wr[1] + 0.045 * S, max(0.22 * S, w_wr[3] + 0.02 * S)), "Wing_Forearm")
+    add_lr("Feather_Pri_01", (0.5 * (w_wr[0] + w_hd[0]), w_hd[1] + 0.010 * S, w_hd[2] - 0.015 * S), (0.5 * (w_wr[0] + w_hd[0]) + 0.02 * S, w_hd[1] + 0.030 * S, max(0.25 * S, w_hd[3] + 0.02 * S)), "Wing_Hand")
+    add_lr("Feather_Pri_02", (w_hd[0], w_hd[1] + 0.005 * S, w_hd[2] - 0.010 * S), (w_hd[0] + 0.03 * S, w_hd[1] + 0.020 * S, max(0.28 * S, w_hd[3] + 0.02 * S)), "Wing_Hand")
 
-    # Legs & 4-toe avian feet
-    add_lr("Thigh", (0.055, -0.010, 0.170), (0.052, -0.020, 0.110), "Pelvis")
-    add_lr("Shin", (0.052, -0.020, 0.110), (0.050, 0.005, 0.065), "Thigh", connected=True)
-    add_lr("Tarsus", (0.050, 0.005, 0.065), (0.055, -0.025, 0.018), "Shin", connected=True)
-    add_bone("Foot.L", pt(0.055, -0.025, 0.018), pt(0.058, -0.080, 0.008), parent="Tarsus.L", connected=True)
-    add_bone("Foot.R", pt(-0.055, -0.025, 0.018), pt(-0.058, -0.080, 0.008), parent="Tarsus.R", connected=True)
-    add_lr("Toe_Inner", (0.052, -0.035, 0.014), (0.025, -0.105, 0.006), "Foot")
-    add_lr("Toe_Mid", (0.057, -0.040, 0.014), (0.058, -0.120, 0.006), "Foot")
-    add_lr("Toe_Outer", (0.063, -0.035, 0.014), (0.115, -0.095, 0.006), "Foot")
-    add_lr("Toe_Back", (0.055, -0.015, 0.016), (0.055, 0.032, 0.008), "Tarsus")
+    # Legs & 4-toe avian feet placed directly inside the measured leg shafts!
+    add_lr("Thigh", lg["hip"], lg["knee"], "Pelvis")
+    add_lr("Shin", lg["knee"], lg["hock"], "Thigh", connected=True)
+    add_lr("Tarsus", lg["hock"], lg["ankle"], "Shin", connected=True)
+    add_bone("Foot.L", lg["ankle"], lg["foot_tip"], parent="Tarsus.L", connected=True)
+    add_bone("Foot.R", (-lg["ankle"][0], lg["ankle"][1], lg["ankle"][2]), (-lg["foot_tip"][0], lg["foot_tip"][1], lg["foot_tip"][2]), parent="Tarsus.R", connected=True)
+
+    fx = lg["foot_x"]
+    ay = lg["ankle"][1]
+    tfy = lg["toe_front_y"]
+    tby = lg["toe_back_y"]
+    add_lr("Toe_Inner", (fx - 0.005 * S, ay - 0.010 * S, 0.014 * S), (max(0.015 * S, lg["toe_min_x"] + 0.004 * S), tfy + 0.012 * S, 0.006 * S), "Foot")
+    add_lr("Toe_Mid", (fx, ay - 0.014 * S, 0.014 * S), (fx, tfy, 0.006 * S), "Foot")
+    add_lr("Toe_Outer", (fx + 0.006 * S, ay - 0.010 * S, 0.014 * S), (lg["toe_max_x"] - 0.004 * S, tfy + 0.016 * S, 0.006 * S), "Foot")
+    add_lr("Toe_Back", (fx, ay + 0.006 * S, 0.016 * S), (fx, tby, 0.008 * S), "Tarsus")
 
     bpy.ops.armature.select_all(action='SELECT')
     bpy.ops.armature.calculate_roll(type='GLOBAL_POS_Z')
@@ -342,19 +495,19 @@ def build_universal_bird_armature(lm: dict, eye_offset: Vector, eye_scale: float
             continue
         name = b.name
         if any(k in name for k in ("Pelvis", "Spine", "Chest")):
-            b.head_radius, b.tail_radius, b.envelope_distance = 0.065 * S, 0.065 * S, 0.16 * S
+            b.head_radius, b.tail_radius, b.envelope_distance = 0.068 * S, 0.068 * S, 0.16 * S
         elif any(k in name for k in ("Neck", "Head")):
-            b.head_radius, b.tail_radius, b.envelope_distance = 0.04 * S, 0.04 * S, 0.095 * S
+            b.head_radius, b.tail_radius, b.envelope_distance = 0.045 * S, 0.045 * S, 0.11 * S
         elif "Beak" in name:
-            b.head_radius, b.tail_radius, b.envelope_distance = 0.015 * S, 0.010 * S, 0.04 * S
+            b.head_radius, b.tail_radius, b.envelope_distance = 0.020 * S, 0.012 * S, 0.05 * S
         elif any(k in name for k in ("Wing", "Clavicle", "Feather")):
-            b.head_radius, b.tail_radius, b.envelope_distance = 0.03 * S, 0.025 * S, 0.09 * S * max(1.0, wx)
+            b.head_radius, b.tail_radius, b.envelope_distance = 0.045 * S, 0.038 * S, 0.14 * S
         elif "Tail" in name:
-            b.head_radius, b.tail_radius, b.envelope_distance = 0.035 * S, 0.030 * S, 0.095 * S
+            b.head_radius, b.tail_radius, b.envelope_distance = 0.038 * S, 0.032 * S, 0.11 * S
         elif any(k in name for k in ("Toe", "Foot")):
-            b.head_radius, b.tail_radius, b.envelope_distance = 0.014 * S, 0.012 * S, 0.04 * S
+            b.head_radius, b.tail_radius, b.envelope_distance = 0.016 * S, 0.014 * S, 0.045 * S
         else:
-            b.head_radius, b.tail_radius, b.envelope_distance = 0.028 * S, 0.022 * S, 0.065 * S
+            b.head_radius, b.tail_radius, b.envelope_distance = 0.030 * S, 0.024 * S, 0.070 * S
 
     bpy.ops.object.mode_set(mode='OBJECT')
     for pb in arm_obj.pose.bones:
@@ -369,7 +522,7 @@ def local_off(arm, bone_name, dx, dy, dz):
 
 
 # ---------------------------------------------------------------------------
-# 2. Pinch-Free Contoured Avian Eyelids (auto-colored to species head plumage)
+# 2. Pinch-Free Contoured Eyelids (separate Idle & Fly sets synced to mesh swap!)
 # ---------------------------------------------------------------------------
 def build_eyelid_meshes(arm, lm: dict, lid_color_override=None):
     S = lm["scale"]
@@ -383,12 +536,8 @@ def build_eyelid_meshes(arm, lm: dict, lid_color_override=None):
     if "Specular IOR Level" in bsdf.inputs:
         bsdf.inputs["Specular IOR Level"].default_value = 0.12
     n_tc = ln.new("ShaderNodeTexCoord")
-    n_noise = ln.new("ShaderNodeTexNoise")
-    n_noise.inputs["Scale"].default_value = 320.0
-    n_noise.inputs["Detail"].default_value = 6.0
-    n_bump = ln.new("ShaderNodeBump")
-    n_bump.inputs["Strength"].default_value = 0.14
-    n_bump.inputs["Distance"].default_value = 0.0005 * S
+    n_noise = ln.new("ShaderNodeTexNoise"); n_noise.inputs["Scale"].default_value = 320.0; n_noise.inputs["Detail"].default_value = 6.0
+    n_bump = ln.new("ShaderNodeBump"); n_bump.inputs["Strength"].default_value = 0.14; n_bump.inputs["Distance"].default_value = 0.0005 * S
     ll.new(n_tc.outputs["Object"], n_noise.inputs["Vector"])
     ll.new(n_noise.outputs["Fac"], n_bump.inputs["Height"])
     ll.new(n_bump.outputs["Normal"], bsdf.inputs["Normal"])
@@ -396,7 +545,7 @@ def build_eyelid_meshes(arm, lm: dict, lid_color_override=None):
     rim_mat = bpy.data.materials.new("Bird_EyelidRim_Mat")
     rim_mat.use_nodes = True
     r_bsdf = rim_mat.node_tree.nodes["Principled BSDF"]
-    r_bsdf.inputs["Base Color"].default_value = (rgb[0] * 0.30, rgb[1] * 0.30, rgb[2] * 0.30, 1.0)
+    r_bsdf.inputs["Base Color"].default_value = (rgb[0] * 0.25, rgb[1] * 0.25, rgb[2] * 0.25, 1.0)
     r_bsdf.inputs["Roughness"].default_value = 0.85
     if "Specular IOR Level" in r_bsdf.inputs:
         r_bsdf.inputs["Specular IOR Level"].default_value = 0.10
@@ -405,11 +554,11 @@ def build_eyelid_meshes(arm, lm: dict, lid_color_override=None):
     arm.data.pose_position = 'REST'
     bpy.context.view_layer.update()
 
-    def make_shell(name, center, is_left, is_upper, bone_name):
+    def make_shell(name, center, r_xz_base, r_y_base, is_left, is_upper, bone_name):
         sx = 1.0 if is_left else -1.0
         bm = bmesh.new()
-        r_xz = lm["eye_r_xz"] if is_upper else (lm["eye_r_xz"] - 0.00030 * S)
-        r_y = lm["eye_r_y"] if is_upper else (lm["eye_r_y"] - 0.00030 * S)
+        r_xz = r_xz_base if is_upper else (r_xz_base - 0.00030 * S)
+        r_y = r_y_base if is_upper else (r_y_base - 0.00030 * S)
         n_u, n_phi = 24, 16
         phi_min, phi_max = (radians(72), radians(148)) if is_upper else (radians(-148), radians(-72))
         u_min, u_max = radians(-76), radians(76)
@@ -435,46 +584,47 @@ def build_eyelid_meshes(arm, lm: dict, lid_color_override=None):
 
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
         me = bpy.data.meshes.new(name)
-        bm.to_mesh(me)
-        bm.free()
+        bm.to_mesh(me); bm.free()
         for p in me.polygons:
             p.use_smooth = True
-        me.materials.append(lid_mat)
-        me.materials.append(rim_mat)
+        me.materials.append(lid_mat); me.materials.append(rim_mat)
         obj = bpy.data.objects.new(name, me)
         bpy.context.scene.collection.objects.link(obj)
         obj.location = center
 
         sol = obj.modifiers.new("Solidify", 'SOLIDIFY')
-        sol.thickness = 0.0006 * S
-        sol.offset = -1.0
+        sol.thickness = 0.0006 * S; sol.offset = -1.0
 
         b = arm.data.bones[bone_name]
         b_tail_mat = arm.matrix_world @ b.matrix_local.copy()
         b_tail_mat.translation = arm.matrix_world @ b.tail_local
-        obj.parent = arm
-        obj.parent_type = 'BONE'
-        obj.parent_bone = bone_name
+        obj.parent = arm; obj.parent_type = 'BONE'; obj.parent_bone = bone_name
         obj.matrix_parent_inverse = b_tail_mat.inverted()
         return obj
 
-    lids = []
-    for side, ec, is_l in ((".L", lm["eye_center_l"], True), (".R", lm["eye_center_r"], False)):
-        lids.append(make_shell(f"Bird_Eyelid_Upper{side}", ec, is_l, True, f"Eyelid_Upper{side}"))
-        lids.append(make_shell(f"Bird_Eyelid_Lower{side}", ec, is_l, False, f"Eyelid_Lower{side}"))
+    idle_lids, fly_lids = [], []
+    hi, hf = lm["head_idle"], lm["head_fly"]
+    for side, is_l in ((".L", True), (".R", False)):
+        ec_i = hi["eye_center_l"] if is_l else hi["eye_center_r"]
+        ec_f = hf["eye_center_l"] if is_l else hf["eye_center_r"]
+        idle_lids.append(make_shell(f"Bird_Eyelid_Upper{side}_Idle", ec_i, hi["eye_r_xz"], hi["eye_r_y"], is_l, True, f"Eyelid_Upper{side}"))
+        idle_lids.append(make_shell(f"Bird_Eyelid_Lower{side}_Idle", ec_i, hi["eye_r_xz"], hi["eye_r_y"], is_l, False, f"Eyelid_Lower{side}"))
+        # Fly eyelids parent to Head if Fly's eye center shifted far from Idle's Eyelid bone pivot, or to Eyelid bone if close (<15mm)
+        fly_pivot_dist = (ec_f - ec_i).length
+        u_bone = f"Eyelid_Upper{side}" if fly_pivot_dist < 0.015 * S else "Head"
+        l_bone = f"Eyelid_Lower{side}" if fly_pivot_dist < 0.015 * S else "Head"
+        fly_lids.append(make_shell(f"Bird_Eyelid_Upper{side}_Fly", ec_f, hf["eye_r_xz"], hf["eye_r_y"], is_l, True, u_bone))
+        fly_lids.append(make_shell(f"Bird_Eyelid_Lower{side}_Fly", ec_f, hf["eye_r_xz"], hf["eye_r_y"], is_l, False, l_bone))
 
     arm.data.pose_position = prev_pos
     bpy.context.view_layer.update()
-    return lids
+    return idle_lids, fly_lids
 
 
 # ---------------------------------------------------------------------------
-# 3. Dynamic Zero-Foot-Slip Pecking Solver + Reusable 6-Action Avian Suite
+# 3. Dynamic Zero-Foot-Slip Pecking Solver (reads actual bone axes & reach!)
 # ---------------------------------------------------------------------------
 def solve_zero_slip_peck(arm, S: float) -> dict:
-    """Dynamically solve the exact Foot angle and Pelvis (dy, dz) counterbalance for THIS species'
-    armature so full ground peck puts Beak_Upper tip at Z ~ 0.011*S with 0.0mm foot slip!
-    """
     for pb in arm.pose.bones:
         pb.location = (0, 0, 0); pb.rotation_euler = (0, 0, 0); pb.scale = (1, 1, 1)
     bpy.context.view_layer.update()
@@ -482,46 +632,77 @@ def solve_zero_slip_peck(arm, S: float) -> dict:
     rest_ft = (arm.matrix_world @ arm.pose.bones["Foot.L"].tail).copy()
     rest_dz_foot = rest_ft.z - rest_fh.z
 
-    pelv_rx, sp_rx, ch_rx, n1_rx, n2_rx, hd_rx = -52.0, -10.0, -8.0, -16.0, -14.0, -8.0
-    th_rx, sh_rx, ta_rx = 68.0, -20.0, 26.0
-    arm.pose.bones["Pelvis"].rotation_euler = (radians(pelv_rx), 0, 0)
-    arm.pose.bones["Spine"].rotation_euler = (radians(sp_rx), 0, 0)
-    arm.pose.bones["Chest"].rotation_euler = (radians(ch_rx), 0, 0)
-    arm.pose.bones["Neck_01"].rotation_euler = (radians(n1_rx), 0, 0)
-    arm.pose.bones["Neck_02"].rotation_euler = (radians(n2_rx), 0, 0)
-    arm.pose.bones["Head"].rotation_euler = (radians(hd_rx), 0, 0)
-    for s in (".L", ".R"):
-        arm.pose.bones[f"Thigh{s}"].rotation_euler = (radians(th_rx), 0, 0)
-        arm.pose.bones[f"Shin{s}"].rotation_euler = (radians(sh_rx), 0, 0)
-        arm.pose.bones[f"Tarsus{s}"].rotation_euler = (radians(ta_rx), 0, 0)
+    # Check actual local +X sign on each leg bone so crouch works regardless of bone slant!
+    def lx_sign(bn):
+        lx = arm.data.bones[bn].matrix_local.to_3x3() @ Vector((1, 0, 0))
+        return -1.0 if lx.x < 0 else 1.0  # -1 means local +X points -X_world (like Pelvis)
 
-    best_ft, best_err = -57.0, 999.0
-    for fdeg in range(-85, 20):
-        arm.pose.bones["Foot.L"].rotation_euler = (radians(fdeg), 0, 0)
+    s_pelv = lx_sign("Pelvis")
+    s_th = lx_sign("Thigh.L") * s_pelv   # +1 if same axis as Pelvis, -1 if opposite
+    s_sh = lx_sign("Shin.L") * s_pelv
+    s_ta = lx_sign("Tarsus.L") * s_pelv
+
+    # Sweep continuous pitch scale k so beak tip gently kisses crumbs (~+16mm*S) on ANY posture/bill length!
+    best_cfg = None
+    target_beak_z = 0.016 * S
+    for ki in range(17, 65):  # k = 0.34 .. 1.28 in 0.02 steps
+        k = ki * 0.02
+        pelv_rx = -48.0 * k
+        sp_rx, ch_rx = -9.0 * k, -7.0 * k
+        n1_rx, n2_rx, hd_rx = -13.0 * k, -11.0 * k, -7.0 * k
+        crouch = min(1.0, k)
+        # Counter-rotate Thigh by -pelv_rx + natural crouch, bend knee/ankle mildly
+        th_rx = (-pelv_rx + 14.0 * crouch) * s_th
+        sh_rx = (16.0 * crouch) * s_sh
+        ta_rx = (20.0 * crouch) * s_ta
+
+        for pb in arm.pose.bones:
+            pb.location = (0, 0, 0); pb.rotation_euler = (0, 0, 0); pb.scale = (1, 1, 1)
+        arm.pose.bones["Pelvis"].rotation_euler = (radians(pelv_rx), 0, 0)
+        arm.pose.bones["Spine"].rotation_euler = (radians(sp_rx), 0, 0)
+        arm.pose.bones["Chest"].rotation_euler = (radians(ch_rx), 0, 0)
+        arm.pose.bones["Neck_01"].rotation_euler = (radians(n1_rx), 0, 0)
+        arm.pose.bones["Neck_02"].rotation_euler = (radians(n2_rx), 0, 0)
+        arm.pose.bones["Head"].rotation_euler = (radians(hd_rx), 0, 0)
+        for s in (".L", ".R"):
+            arm.pose.bones[f"Thigh{s}"].rotation_euler = (radians(th_rx), 0, 0)
+            arm.pose.bones[f"Shin{s}"].rotation_euler = (radians(sh_rx), 0, 0)
+            arm.pose.bones[f"Tarsus{s}"].rotation_euler = (radians(ta_rx), 0, 0)
+
+        best_ft, best_err = 0.0, 999.0
+        for fdeg in range(-90, 91, 2):
+            arm.pose.bones["Foot.L"].rotation_euler = (radians(fdeg), 0, 0)
+            bpy.context.view_layer.update()
+            dz_f = (arm.matrix_world @ arm.pose.bones["Foot.L"].tail).z - (arm.matrix_world @ arm.pose.bones["Foot.L"].head).z
+            err = abs(dz_f - rest_dz_foot)
+            if err < best_err:
+                best_err, best_ft = err, float(fdeg)
+        for s in (".L", ".R"):
+            arm.pose.bones[f"Foot{s}"].rotation_euler = (radians(best_ft), 0, 0)
         bpy.context.view_layer.update()
-        dz_f = (arm.matrix_world @ arm.pose.bones["Foot.L"].tail).z - (arm.matrix_world @ arm.pose.bones["Foot.L"].head).z
-        err = abs(dz_f - rest_dz_foot)
-        if err < best_err:
-            best_err, best_ft = err, float(fdeg)
-    for s in (".L", ".R"):
-        arm.pose.bones[f"Foot{s}"].rotation_euler = (radians(best_ft), 0, 0)
-    bpy.context.view_layer.update()
-    fh = arm.matrix_world @ arm.pose.bones["Foot.L"].head
-    corr_dy = rest_fh.y - fh.y
-    corr_dz = rest_fh.z - fh.z
-    # Reset back to rest
+        fh = arm.matrix_world @ arm.pose.bones["Foot.L"].head
+        corr_dy = rest_fh.y - fh.y
+        corr_dz = rest_fh.z - fh.z
+        arm.pose.bones["Pelvis"].location = local_off(arm, "Pelvis", 0.0, corr_dy, corr_dz)
+        bpy.context.view_layer.update()
+        beak_z = min(
+            (arm.matrix_world @ arm.pose.bones["Beak_Upper"].tail).z,
+            (arm.matrix_world @ arm.pose.bones["Beak_Lower"].tail).z,
+        )
+        cfg = {
+            "pelv_rx": pelv_rx, "sp_rx": sp_rx, "ch_rx": ch_rx,
+            "n1_rx": n1_rx, "n2_rx": n2_rx, "hd_rx": hd_rx,
+            "th_rx": th_rx, "sh_rx": sh_rx, "ta_rx": ta_rx, "ft_rx": best_ft,
+            "pelv_dy": corr_dy, "pelv_dz": corr_dz, "beak_z": beak_z,
+        }
+        if best_cfg is None or abs(beak_z - target_beak_z) < abs(best_cfg["beak_z"] - target_beak_z):
+            best_cfg = cfg
+
     for pb in arm.pose.bones:
         pb.location = (0, 0, 0); pb.rotation_euler = (0, 0, 0); pb.scale = (1, 1, 1)
     bpy.context.view_layer.update()
-    return {
-        "pelv_rx": pelv_rx, "sp_rx": sp_rx, "ch_rx": ch_rx,
-        "n1_rx": n1_rx, "n2_rx": n2_rx, "hd_rx": hd_rx,
-        "th_rx": th_rx, "sh_rx": sh_rx, "ta_rx": ta_rx, "ft_rx": best_ft,
-        "pelv_dy": corr_dy, "pelv_dz": corr_dz,
-    }
-
-
-DEMO_END_FRAME = 396  # 16.5s @ 24 fps
+    print(f"Solved zero-slip peck: pelv={best_cfg['pelv_rx']} th={best_cfg['th_rx']:.0f} sh={best_cfg['sh_rx']:.0f} ta={best_cfg['ta_rx']:.0f} ft={best_cfg['ft_rx']:.0f} beakZ={best_cfg['beak_z']:.4f}")
+    return best_cfg
 
 
 def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_anim_script: Path | None):
@@ -553,9 +734,7 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
             for df, w in zip((-1, 0, 1), (0.25, 0.50, 0.25)):
                 d = coo_by_f.get(max(1, min(144, int(round(src_f)) + df)))
                 if d:
-                    rms_sum += d["rms"] * w
-                    cent_sum += d["centroid"] * w
-                    w_sum += w
+                    rms_sum += d["rms"] * w; cent_sum += d["centroid"] * w; w_sum += w
             rms = rms_sum / max(w_sum, 1e-6)
             cent = cent_sum / max(w_sum, 1e-6)
             vol = max(0.0, min(1.0, (rms / max_rms - 0.07) / 0.93)) * fade
@@ -563,7 +742,6 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
                 return (0.0, 0.0, 0.0, 0.0)
             pitch = max(0.0, min(1.0, (cent - 345.0) / 155.0))
         else:
-            # Clean procedural 3-phrase call cadence when no audio file is supplied
             phrase = max(0.0, sin(2.0 * math.pi * (src_f - 10.0) / 30.0)) * (0.5 + 0.5 * sin(2.0 * math.pi * src_f / 9.0))
             vol = phrase * fade * 0.85
             if vol <= 0.05:
@@ -599,24 +777,19 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
     peak_frames, peak_amps = [], []
     raw_peaks = ana.get("takeoff_peaks") or []
     if raw_peaks:
-        # Align first acoustic peak cleanly onto launch frame 104.25
         first_t = raw_peaks[0]["t_sfx"]
         trim_sec = max(0.0, first_t - 0.095)
         for p in raw_peaks:
             pf = 102.0 + (p["t_sfx"] - trim_sec) * fps
             if 103.5 <= pf <= 195.0:
-                peak_frames.append(pf)
-                peak_amps.append(p["amp"])
+                peak_frames.append(pf); peak_amps.append(p["amp"])
 
     if peak_frames:
         knots_f = [102.0] + peak_frames
         knots_ph = [0.5 * math.pi] + [1.5 * math.pi + 2.0 * math.pi * k for k in range(len(peak_frames))]
         knots_amp = [0.5] + peak_amps
     else:
-        # Procedural crisp 9.5 Hz takeoff wingbeat cadence
-        knots_f = [102.0]
-        knots_ph = [0.5 * math.pi]
-        knots_amp = [0.5]
+        knots_f, knots_ph, knots_amp = [102.0], [0.5 * math.pi], [0.5]
         for k in range(22):
             knots_f.append(104.3 + k * 2.65)
             knots_ph.append(1.5 * math.pi + 2.0 * math.pi * k)
@@ -625,17 +798,13 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
     cur_f, cur_ph = knots_f[-1], knots_ph[-1]
     while cur_f < 245.0:
         if 176.0 <= cur_f <= 186.0:
-            cur_f += 9.0
-            knots_f.append(cur_f); knots_ph.append(cur_ph + 0.35 * math.pi); knots_amp.append(0.35)
+            cur_f += 9.0; knots_f.append(cur_f); knots_ph.append(cur_ph + 0.35 * math.pi); knots_amp.append(0.35)
         elif 196.0 <= cur_f <= 212.0:
-            cur_f += 8.0
-            knots_f.append(cur_f); knots_ph.append(cur_ph + 0.30 * math.pi); knots_amp.append(0.30)
+            cur_f += 8.0; knots_f.append(cur_f); knots_ph.append(cur_ph + 0.30 * math.pi); knots_amp.append(0.30)
         elif 213.0 <= cur_f <= 237.0:
-            cur_f += 2.7; cur_ph += 2.0 * math.pi
-            knots_f.append(cur_f); knots_ph.append(cur_ph); knots_amp.append(1.05)
+            cur_f += 2.7; cur_ph += 2.0 * math.pi; knots_f.append(cur_f); knots_ph.append(cur_ph); knots_amp.append(1.05)
         else:
-            cur_f += 3.2; cur_ph += 2.0 * math.pi
-            knots_f.append(cur_f); knots_ph.append(cur_ph); knots_amp.append(0.85)
+            cur_f += 3.2; cur_ph += 2.0 * math.pi; knots_f.append(cur_f); knots_ph.append(cur_ph); knots_amp.append(0.85)
 
     def eval_wing_phase_and_power(f):
         if f <= knots_f[0]:
@@ -658,11 +827,9 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
     _spd = np.ones_like(_u_lut)
     for idx_u, uu in enumerate(_u_lut):
         if uu < 0.14:
-            k = uu / 0.14
-            _spd[idx_u] = 0.30 + 0.70 * (k * k * (3.0 - 2.0 * k))
+            k = uu / 0.14; _spd[idx_u] = 0.30 + 0.70 * (k * k * (3.0 - 2.0 * k))
         elif uu > 0.72:
-            k = (uu - 0.72) / 0.28
-            _spd[idx_u] = 1.0 - 0.82 * (k * k * (3.0 - 2.0 * k))
+            k = (uu - 0.72) / 0.28; _spd[idx_u] = 1.0 - 0.82 * (k * k * (3.0 - 2.0 * k))
     _s_cum = np.zeros_like(_u_lut)
     _s_cum[1:] = np.cumsum(0.5 * (_spd[:-1] + _spd[1:]) * (1.0 / _n_lut))
     _s_lut = _s_cum / _s_cum[-1]
@@ -694,19 +861,15 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
             x = ORBIT_CENTER.x + R_FLIGHT * cos(ang)
             y = ORBIT_CENTER.y + R_FLIGHT * sin(ang)
             if u < 0.28:
-                k = u / 0.28
-                z = 1.15 * S * (k * k * (3.0 - 2.0 * k))
+                k = u / 0.28; z = 1.15 * S * (k * k * (3.0 - 2.0 * k))
             elif u < 0.64:
-                k2 = (u - 0.28) / 0.36
-                z = 1.15 * S + 0.16 * S * sin(k2 * math.pi)
+                k2 = (u - 0.28) / 0.36; z = 1.15 * S + 0.16 * S * sin(k2 * math.pi)
             else:
-                kd = (u - 0.64) / 0.36
-                z = 1.15 * S * (1.0 - kd * kd * (3.0 - 2.0 * kd))
+                kd = (u - 0.64) / 0.36; z = 1.15 * S * (1.0 - kd * kd * (3.0 - 2.0 * kd))
             return Vector((x, y, max(0.0, z)))
         if f <= 270:
             tr = (f - 238.0) / 32.0
-            d = RUNOUT_DIST * (1.0 - (1.0 - tr) ** 2)
-            return P_LAND + FWD_LAND * d
+            return P_LAND + FWD_LAND * (RUNOUT_DIST * (1.0 - (1.0 - tr) ** 2))
         return P_LAND + FWD_LAND * RUNOUT_DIST
 
     sample_fs = [1.0 + 0.5 * i for i in range(int((DEMO_END_FRAME - 1) * 2) + 1)]
@@ -728,14 +891,12 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
                 vel = FWD_LAND.copy()
         else:
             vel = FWD_LAND.copy()
-
         horiz = hypot(vel.x, vel.y)
         yaw = atan2(vel.x, -vel.y)
         if prev_yaw is not None:
             while yaw - prev_yaw > math.pi: yaw -= 2 * math.pi
             while yaw - prev_yaw < -math.pi: yaw += 2 * math.pi
         prev_yaw = yaw
-
         if 104.0 < f < 238.0:
             raw_pitch = max(radians(-24), min(radians(14), -atan2(vel.z, max(horiz, 1e-4))))
             if f > 214.0:
@@ -744,17 +905,14 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
             pitch = raw_pitch
         else:
             pitch = 0.0
-
         if f <= 108.0 or f >= 224.0:
             bank = 0.0
         elif f <= 128.0:
-            b_t = (f - 108.0) / 20.0
-            bank = radians(18.0) * (b_t * b_t * (3.0 - 2.0 * b_t))
+            b_t = (f - 108.0) / 20.0; bank = radians(18.0) * (b_t * b_t * (3.0 - 2.0 * b_t))
         elif f <= 198.0:
             bank = radians(18.0)
         else:
-            b_t = (f - 198.0) / 26.0
-            bank = radians(18.0) * (1.0 - b_t * b_t * (3.0 - 2.0 * b_t))
+            b_t = (f - 198.0) / 26.0; bank = radians(18.0) * (1.0 - b_t * b_t * (3.0 - 2.0 * b_t))
         kin[f] = (p, (degrees(pitch), degrees(bank), degrees(yaw)))
 
     def reset_pose():
@@ -785,6 +943,9 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
             for bn in ("Clavicle", "Wing_Upper", "Wing_Forearm", "Wing_Hand", "Wing_Tip",
                        "Feather_Sec_01", "Feather_Sec_02", "Feather_Pri_01", "Feather_Pri_02"):
                 key_bone(f"{bn}{side}", frame, (0, 0, 0), loc=(0, 0, 0), scale=(1, 1, 1))
+
+    # Helper for consistent leg crouch signs using the armature's own solved signs
+    s_shin = 1.0 if (arm.data.bones["Shin.L"].matrix_local.to_3x3() @ Vector((1, 0, 0))).x > 0 else -1.0
 
     def set_idle_pose(frame, t_sec, blink_val=0.0, use_coo=False):
         breath = sin(2 * math.pi * t_sec / 1.8)
@@ -823,37 +984,46 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
         key_bone("Tail_Base", frame, (3 * bob, 0, 4 * l_sw))
         key_bone("Tail_Feather.L", frame, (0, 0, 0)); key_bone("Tail_Feather.R", frame, (0, 0, 0))
         for side, sw, lf in ((".L", l_sw, l_lift), (".R", r_sw, r_lift)):
-            key_bone(f"Thigh{side}", frame, (22 * sw + 10 * lf, 0, 0))
-            key_bone(f"Shin{side}", frame, (28 * lf, 0, 0))
-            key_bone(f"Tarsus{side}", frame, (-12 * sw - 18 * lf, 0, 0))
-            key_bone(f"Foot{side}", frame, (-18 * lf, 0, 0))
+            key_bone(f"Thigh{side}", frame, (20 * sw + 10 * lf, 0, 0))
+            key_bone(f"Shin{side}", frame, (24 * lf * s_shin, 0, 0))
+            key_bone(f"Tarsus{side}", frame, (-12 * sw - 16 * lf, 0, 0))
+            key_bone(f"Foot{side}", frame, (-16 * lf, 0, 0))
 
-    def set_fast_flap_pose(frame, phase, power=1.0, pitch_blend=1.0, blink_val=0.0, from_crouch=False, flare=0.0, td_blend=0.0):
+    def set_fast_flap_pose(frame, phase, power=1.0, pitch_blend=1.0, blink_val=0.0, from_crouch=False, flare=0.0, td_blend=0.0, root_z=0.6):
         up = sin(phase); vel = cos(phase)
         lag1 = sin(phase - 0.55); lag2 = sin(phase - 1.05); lag3 = sin(phase - 1.45)
         upstroke_tuck = max(0.0, vel)
         key_blink(frame, blink_val)
         p_eff = power * (1.0 + 0.16 * flare) * (1.0 - 0.35 * td_blend)
+        # Ground-clearance wing guard: prevent long-winged birds (crows, eagles) from scraping tips at Z=0!
+        wing_root_z = lm["wing_pts"][2][2] + root_z
+        ground_clr = min(1.0, max(0.28, (wing_root_z - 0.12 * S) / max(lm["wingspan_half"], 0.25 * S)))
+        up_eff = up if up >= 0.0 else up * ground_clr
+        l1_eff = lag1 if lag1 >= 0.0 else lag1 * ground_clr
+        l2_eff = lag2 if lag2 >= 0.0 else lag2 * ground_clr
+        l3_eff = lag3 if lag3 >= 0.0 else lag3 * ground_clr
+        clr_lift = 18.0 * (1.0 - ground_clr)
+        clr_fwd = -14.0 * (1.0 - ground_clr)
         fwd_brake = -18.0 * flare * (1.0 - 0.5 * td_blend)
         for side, s in ((".L", 1.0), (".R", -1.0)):
-            key_bone(f"Clavicle{side}", frame, (12 * up * p_eff, 0, (4 - 6 * flare) * s), loc=(0, 0, 0), scale=(1, 1, 1))
-            key_bone(f"Wing_Upper{side}", frame, (54 * up * p_eff + 14 * td_blend, -16 * vel * s * p_eff, (4 + 14 * upstroke_tuck + fwd_brake) * s), loc=(0, 0, 0), scale=(1, 1, 1))
-            key_bone(f"Wing_Forearm{side}", frame, (32 * lag1 * p_eff, -10 * vel * s * p_eff, (-14 * upstroke_tuck + 4) * s), loc=(0, 0, 0), scale=(1, 1, 1))
-            key_bone(f"Wing_Hand{side}", frame, (26 * lag2 * p_eff, 0, (16 * upstroke_tuck) * s), loc=(0, 0, 0), scale=(1, 1, 1))
-            key_bone(f"Wing_Tip{side}", frame, (14 * lag3 * p_eff, 0, 0), loc=(0, 0, 0), scale=(1, 1, 1))
+            key_bone(f"Clavicle{side}", frame, (12 * up_eff * p_eff + 0.3 * clr_lift, 0, (4 - 6 * flare) * s), loc=(0, 0, 0), scale=(1, 1, 1))
+            key_bone(f"Wing_Upper{side}", frame, (52 * up_eff * p_eff + 14 * td_blend + clr_lift, -16 * vel * s * p_eff, (4 + 14 * upstroke_tuck + fwd_brake + clr_fwd) * s), loc=(0, 0, 0), scale=(1, 1, 1))
+            key_bone(f"Wing_Forearm{side}", frame, (30 * l1_eff * p_eff, -10 * vel * s * p_eff, (-14 * upstroke_tuck + 4) * s), loc=(0, 0, 0), scale=(1, 1, 1))
+            key_bone(f"Wing_Hand{side}", frame, (24 * l2_eff * p_eff, 0, (16 * upstroke_tuck) * s), loc=(0, 0, 0), scale=(1, 1, 1))
+            key_bone(f"Wing_Tip{side}", frame, (12 * l3_eff * p_eff, 0, 0), loc=(0, 0, 0), scale=(1, 1, 1))
             for fname in ("Feather_Sec_01", "Feather_Sec_02", "Feather_Pri_01", "Feather_Pri_02"):
                 key_bone(f"{fname}{side}", frame, (0, 0, 0), loc=(0, 0, 0), scale=(1, 1, 1))
         b = pitch_blend
         if from_crouch:
             pelv_rx = -21.0 * (1.0 - b) + (-30.0) * b
-            pelv_dz = (-0.020 * (1.0 - b) + (-0.022 * up * p_eff) * b) * S
-            th_rx = 18.0 * (1.0 - b) + (-28.0) * b
-            sh_rx = 22.0 * (1.0 - b) + (-10.0) * b
-            ta_rx = 14.0 * (1.0 - b) + (-18.0) * b
-            ft_rx = -14.0 * (1.0 - b) + (-35.0) * b
+            pelv_dz = (-0.016 * (1.0 - b) + (-0.022 * up * p_eff) * b) * S
+            th_rx = 16.0 * (1.0 - b) + (-28.0) * b
+            sh_rx = (16.0 * s_shin) * (1.0 - b) + (-10.0 * s_shin) * b
+            ta_rx = 12.0 * (1.0 - b) + (-18.0) * b
+            ft_rx = -12.0 * (1.0 - b) + (-35.0) * b
         else:
             pelv_rx = -30.0 * b; pelv_dz = -0.022 * S * up * p_eff * b
-            th_rx, sh_rx, ta_rx, ft_rx = -28.0 * b, -10.0 * b, -18.0 * b, -35.0 * b
+            th_rx, sh_rx, ta_rx, ft_rx = -28.0 * b, -10.0 * s_shin * b, -18.0 * b, -35.0 * b
         spine_rx, chest_rx = -6.0 * b, -4.0 * b
         n1_rx, n2_rx, hd_rx = 14.0 * b, 12.0 * b, 10.0 * b
         tail_rx, tail_fan = 10.0 * b + 5.0 * up * p_eff, (10.0 + 5.0 * up) * b
@@ -866,8 +1036,8 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
             n1_rx = n1_rx * (1.0 - flare) + (-6.0) * flare
             n2_rx = n2_rx * (1.0 - flare) + 2.0 * flare
             hd_rx = hd_rx * (1.0 - flare) + 4.0 * flare
-            th_rx = th_rx * (1.0 - flare) + 26.0 * flare
-            sh_rx = sh_rx * (1.0 - flare) + 12.0 * flare
+            th_rx = th_rx * (1.0 - flare) + 24.0 * flare
+            sh_rx = sh_rx * (1.0 - flare) + (10.0 * s_shin) * flare
             ta_rx = ta_rx * (1.0 - flare) + (-10.0) * flare
             ft_rx = ft_rx * (1.0 - flare) + 8.0 * flare
             tail_rx = tail_rx * (1.0 - flare) + (-16.0) * flare
@@ -875,15 +1045,15 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
 
         if td_blend > 0.0:
             pelv_rx = pelv_rx * (1.0 - td_blend) + (-8.0) * td_blend
-            pelv_dz = pelv_dz * (1.0 - td_blend) + (-0.012 * S) * td_blend
+            pelv_dz = pelv_dz * (1.0 - td_blend) + (-0.010 * S) * td_blend
             spine_rx *= (1.0 - td_blend); chest_rx *= (1.0 - td_blend)
             n1_rx = n1_rx * (1.0 - td_blend) + (-4.0) * td_blend
             n2_rx = n2_rx * (1.0 - td_blend) + 2.0 * td_blend
             hd_rx = hd_rx * (1.0 - td_blend) + 2.0 * td_blend
-            th_rx = th_rx * (1.0 - td_blend) + 15.0 * td_blend
-            sh_rx = sh_rx * (1.0 - td_blend) + 20.0 * td_blend
-            ta_rx = ta_rx * (1.0 - td_blend) + 12.0 * td_blend
-            ft_rx = ft_rx * (1.0 - td_blend) + (-12.0) * td_blend
+            th_rx = th_rx * (1.0 - td_blend) + 12.0 * td_blend
+            sh_rx = sh_rx * (1.0 - td_blend) + (12.0 * s_shin) * td_blend
+            ta_rx = ta_rx * (1.0 - td_blend) + 10.0 * td_blend
+            ft_rx = ft_rx * (1.0 - td_blend) + (-10.0) * td_blend
             tail_rx = tail_rx * (1.0 - td_blend) + 2.0 * td_blend
             tail_fan *= (1.0 - td_blend)
 
@@ -943,21 +1113,18 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
 
     arm.animation_data_create()
 
-    # Action 1: Bird_Idle (72f)
     idle_act = bpy.data.actions.new("Bird_Idle"); idle_act.use_fake_user = True
     arm.animation_data.action = idle_act; reset_pose()
     for f in range(1, 73):
         set_idle_pose(f, (f - 1) / 24.0, blink_val=eval_blink(float(f), [18.0, 54.0]), use_coo=False)
         key_bone("Root", f, (0, 0, 0), loc=(0, 0, 0))
 
-    # Action 2: Bird_Walk (24f)
     walk_act = bpy.data.actions.new("Bird_Walk"); walk_act.use_fake_user = True
     arm.animation_data.action = walk_act; reset_pose()
     for f in range(1, 25):
         set_walk_pose(float(f), 2 * math.pi * (f - 1) / 24.0, walk_amp=1.0, blink_val=eval_blink(float(f), [12.0]), use_coo=False)
         key_bone("Root", f, (0, 0, 0), loc=(0, 0, 0))
 
-    # Action 3: Bird_Fly (6f fast loop)
     fly_act = bpy.data.actions.new("Bird_Fly"); fly_act.use_fake_user = True
     arm.animation_data.action = fly_act; reset_pose()
     for i in range(13):
@@ -965,7 +1132,6 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
         set_fast_flap_pose(ff, 2.0 * math.pi * (ff - 1.0) / 3.0, power=1.0, pitch_blend=1.0, blink_val=0.0)
         key_bone("Root", ff, (0, 0, 0), loc=(0, 0, 0))
 
-    # Action 4: Bird_Land (48f)
     land_act = bpy.data.actions.new("Bird_Land"); land_act.use_fake_user = True
     arm.animation_data.action = land_act; reset_pose()
     for i in range(65):
@@ -978,15 +1144,14 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
         u_rec = min(1.0, (f - 33.0) / 10.0); rec = u_rec * u_rec * (3.0 - 2.0 * u_rec)
         set_idle_pose(f, (f - 34) / 24.0, blink_val=eval_blink(float(f), [43.0]), use_coo=False)
         if rec < 1.0:
-            key_bone("Pelvis", f, (-8.0 * (1.0 - rec), 0, 0), loc=local_off(arm, "Pelvis", 0, 0, -0.012 * S * (1.0 - rec)))
+            key_bone("Pelvis", f, (-8.0 * (1.0 - rec), 0, 0), loc=local_off(arm, "Pelvis", 0, 0, -0.010 * S * (1.0 - rec)))
             for side in (".L", ".R"):
-                key_bone(f"Thigh{side}", f, (15.0 * (1.0 - rec), 0, 0))
-                key_bone(f"Shin{side}", f, (20.0 * (1.0 - rec), 0, 0))
-                key_bone(f"Tarsus{side}", f, (12.0 * (1.0 - rec), 0, 0))
-                key_bone(f"Foot{side}", f, (-12.0 * (1.0 - rec), 0, 0))
+                key_bone(f"Thigh{side}", f, (12.0 * (1.0 - rec), 0, 0))
+                key_bone(f"Shin{side}", f, (12.0 * s_shin * (1.0 - rec), 0, 0))
+                key_bone(f"Tarsus{side}", f, (10.0 * (1.0 - rec), 0, 0))
+                key_bone(f"Foot{side}", f, (-10.0 * (1.0 - rec), 0, 0))
         key_bone("Root", f, (0, 0, 0), loc=(0, 0, 0))
 
-    # Action 5: Bird_Eat (96f)
     eat_act = bpy.data.actions.new("Bird_Eat"); eat_act.use_fake_user = True
     arm.animation_data.action = eat_act; reset_pose()
     for f in range(1, 97):
@@ -994,7 +1159,6 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
         set_eat_pose(f, dip=dip, yaw=yw, head_roll=hr, head_nod=hn, beak_open=bo, blink_val=eval_blink(float(f), [12.0, 82.0]))
         key_bone("Root", f, (0, 0, 0), loc=(0, 0, 0))
 
-    # Action 6: Bird_Walk_And_Fly (396f full showcase)
     combo_act = bpy.data.actions.new("Bird_Walk_And_Fly"); combo_act.use_fake_user = True
     arm.animation_data.action = combo_act; reset_pose()
     for f in range(1, 27):
@@ -1007,10 +1171,10 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
     for f in range(97, 104):
         t = min(1.0, (f - 96.0) / 6.0)
         set_walk_pose(float(f), 0.0, walk_amp=0.0, blink_val=eval_blink(float(f), DEMO_BLINKS), use_coo=True)
-        key_bone("Pelvis", f, (-3 - 18 * t, 0, 0), loc=local_off(arm, "Pelvis", 0, 0, -0.020 * S * t))
+        key_bone("Pelvis", f, (-3 - 18 * t, 0, 0), loc=local_off(arm, "Pelvis", 0, 0, -0.016 * S * t))
         for side in (".L", ".R"):
-            key_bone(f"Thigh{side}", f, (18 * t, 0, 0)); key_bone(f"Shin{side}", f, (22 * t, 0, 0))
-            key_bone(f"Tarsus{side}", f, (14 * t, 0, 0)); key_bone(f"Foot{side}", f, (-14 * t, 0, 0))
+            key_bone(f"Thigh{side}", f, (16 * t, 0, 0)); key_bone(f"Shin{side}", f, (16 * s_shin * t, 0, 0))
+            key_bone(f"Tarsus{side}", f, (12 * t, 0, 0)); key_bone(f"Foot{side}", f, (-12 * t, 0, 0))
         p, rdeg = kin[float(f)]; key_bone("Root", f, rdeg, loc=(p.x, p.y, p.z))
 
     f = 104.0
@@ -1019,8 +1183,9 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
         fl_t = max(0.0, min(1.0, (f - 212.0) / 20.0)); fl_sm = fl_t * fl_t * (3.0 - 2.0 * fl_t)
         td_t = max(0.0, min(1.0, (f - 233.0) / 5.0)); td_sm = td_t * td_t * (3.0 - 2.0 * td_t)
         ph, power = eval_wing_phase_and_power(f)
-        set_fast_flap_pose(f, ph, power=power, pitch_blend=blend, blink_val=eval_blink(f, DEMO_BLINKS), from_crouch=True, flare=fl_sm, td_blend=td_sm)
-        p, rdeg = kin[round(f * 2.0) / 2.0]; key_bone("Root", f, rdeg, loc=(p.x, p.y, p.z))
+        p, rdeg = kin[round(f * 2.0) / 2.0]
+        set_fast_flap_pose(f, ph, power=power, pitch_blend=blend, blink_val=eval_blink(f, DEMO_BLINKS), from_crouch=True, flare=fl_sm, td_blend=td_sm, root_z=p.z)
+        key_bone("Root", f, rdeg, loc=(p.x, p.y, p.z))
         f += 0.5
 
     for f in range(239, 271):
@@ -1029,12 +1194,12 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
         set_walk_pose(float(f), 2.0 * math.pi * (f - 241.0) / 15.0, walk_amp=wamp, blink_val=eval_blink(float(f), DEMO_BLINKS), use_coo=False)
         if cush > 1e-4:
             cur_rx = degrees(arm.pose.bones["Pelvis"].rotation_euler.x)
-            key_bone("Pelvis", f, (cur_rx * (1.0 - cush) + (-8.0) * cush, 0, 0), loc=local_off(arm, "Pelvis", 0, 0, -0.012 * S * cush))
+            key_bone("Pelvis", f, (cur_rx * (1.0 - cush) + (-8.0) * cush, 0, 0), loc=local_off(arm, "Pelvis", 0, 0, -0.010 * S * cush))
             for side in (".L", ".R"):
-                key_bone(f"Thigh{side}", f, (degrees(arm.pose.bones[f"Thigh{side}"].rotation_euler.x) * (1.0 - cush) + 15.0 * cush, 0, 0))
-                key_bone(f"Shin{side}", f, (degrees(arm.pose.bones[f"Shin{side}"].rotation_euler.x) * (1.0 - cush) + 20.0 * cush, 0, 0))
-                key_bone(f"Tarsus{side}", f, (degrees(arm.pose.bones[f"Tarsus{side}"].rotation_euler.x) * (1.0 - cush) + 12.0 * cush, 0, 0))
-                key_bone(f"Foot{side}", f, (degrees(arm.pose.bones[f"Foot{side}"].rotation_euler.x) * (1.0 - cush) + (-12.0) * cush, 0, 0))
+                key_bone(f"Thigh{side}", f, (degrees(arm.pose.bones[f"Thigh{side}"].rotation_euler.x) * (1.0 - cush) + 12.0 * cush, 0, 0))
+                key_bone(f"Shin{side}", f, (degrees(arm.pose.bones[f"Shin{side}"].rotation_euler.x) * (1.0 - cush) + 12.0 * s_shin * cush, 0, 0))
+                key_bone(f"Tarsus{side}", f, (degrees(arm.pose.bones[f"Tarsus{side}"].rotation_euler.x) * (1.0 - cush) + 10.0 * cush, 0, 0))
+                key_bone(f"Foot{side}", f, (degrees(arm.pose.bones[f"Foot{side}"].rotation_euler.x) * (1.0 - cush) + (-10.0) * cush, 0, 0))
         p, rdeg = kin[float(f)]; key_bone("Root", f, rdeg, loc=(p.x, p.y, p.z))
 
     for f in range(271, 365):
@@ -1046,7 +1211,6 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
         set_idle_pose(f, (f - 365) / 24.0, blink_val=eval_blink(float(f), DEMO_BLINKS), use_coo=True)
         p, rdeg = kin[float(f)]; key_bone("Root", f, rdeg, loc=(p.x, p.y, p.z))
 
-    # Optional user-supplied custom animations plugin hook
     if custom_anim_script and custom_anim_script.is_file():
         spec = importlib.util.spec_from_file_location("bird_custom_anims", str(custom_anim_script))
         mod = importlib.util.module_from_spec(spec)
@@ -1063,7 +1227,7 @@ def build_all_bird_actions(arm, lm: dict, audio_json_path: Path | None, custom_a
 
 
 # ---------------------------------------------------------------------------
-# 4. Zero-Unweighted Binding + Rigid Cranium + Surgical Beak Split + Mouth
+# 4. Zero-Unweighted Binding + Rigid Cranium + Adaptive Beak Split & Mouth
 # ---------------------------------------------------------------------------
 def fix_unweighted_vertices(obj, arm):
     me = obj.data
@@ -1103,15 +1267,32 @@ def fix_unweighted_vertices(obj, arm):
     print(f"  [{obj.name}] Fixed {len(unw_indices)} unweighted vertices -> {summary} (0 remaining!)")
 
 
-def split_beak_and_lock_cranium(bird, lm: dict):
-    S = lm["scale"]
-    by = lm["beak_tip_y"]
-    bz = lm["beak_tip_z"]
-    base_y = by + 0.049 * S
+def split_beak_and_lock_cranium(bird, head_lm: dict, target_h: float, S: float):
+    """Split upper/lower beak cleanly along THIS mesh's curved bill cross-section & mouth commissure,
+    protecting any hooked upper-bill overhang and keeping the throat/gape corner pinhole-free,
+    and C1-lock the cranium above the neck to 100% Head so eyelids never drift!
+    """
+    y_tip = head_lm["beak_tip_y"]
+    y_base = head_lm["beak_base_y"]
+    bill_len = head_lm["bill_len"]
+    z0 = head_lm["seam_base_z"]
+    z1 = head_lm["seam_tip_z"]
+    max_w = max(0.024 * S, head_lm["base_half_w"] * 1.25)
+    prof = head_lm.get("bill_profile") or []
+    prof_y = np.array([p[0] for p in prof], dtype=np.float64) if prof else None
+    prof_zmin = np.array([p[1] for p in prof], dtype=np.float64) if prof else None
+    prof_zmax = np.array([p[2] for p in prof], dtype=np.float64) if prof else None
+
+    # Front overhanging upper-bill tip guard: never slice the hooked upper tip into Beak_Lower!
+    tip_guard_y = y_tip + max(0.010 * S, 0.09 * bill_len)
 
     def z_seam(y):
-        dy = (y - base_y) / S
-        return bz + (0.0158 + 0.36 * dy - 1.2 * dy * dy) * S
+        if prof_y is not None and len(prof_y) >= 3:
+            zmn = float(np.interp(y, prof_y, prof_zmin))
+            zmx = float(np.interp(y, prof_y, prof_zmax))
+            return zmn + 0.43 * (zmx - zmn)
+        u = max(0.0, min(1.0, (y_base - y) / max(bill_len, 1e-5)))
+        return z0 + (z1 - z0) * u + 0.0025 * S * sin(u * math.pi)
 
     mesh = bird.data
     bm = bmesh.new()
@@ -1119,20 +1300,25 @@ def split_beak_and_lock_cranium(bird, lm: dict):
     bm.faces.ensure_lookup_table(); bm.edges.ensure_lookup_table(); bm.verts.ensure_lookup_table()
 
     lower_faces, upper_faces = set(), set()
+    z_lo = head_lm["base_z_min"] + 0.001 * S
+    z_hi = max(head_lm["base_z_max"], head_lm["tip_z_max"]) + 0.015 * S
     for f in bm.faces:
         c = f.calc_center_median()
-        if c.y < base_y + 0.001 * S and abs(c.x) < 0.022 * S and (bz - 0.018 * S) < c.z < (bz + 0.041 * S):
-            if c.z < z_seam(c.y):
+        if c.y < y_base + 0.002 * S and abs(c.x) < max_w and z_lo < c.z < z_hi:
+            if c.y < tip_guard_y:
+                upper_faces.add(f)
+            elif c.z < z_seam(c.y):
                 lower_faces.add(f)
             else:
                 upper_faces.add(f)
 
+    # Split ONLY along the actual mouth commissure forward of the gape hinge (prevents chin pinholes!)
     seam_edges = [
         e for e in bm.edges
         if len(e.link_faces) == 2 and (
             (e.link_faces[0] in lower_faces and e.link_faces[1] in upper_faces) or
             (e.link_faces[1] in lower_faces and e.link_faces[0] in upper_faces)
-        )
+        ) and (0.5 * (e.verts[0].co.y + e.verts[1].co.y) < y_base - 0.002 * S)
     ]
     if seam_edges:
         bmesh.ops.split_edges(bm, edges=seam_edges)
@@ -1159,9 +1345,9 @@ def split_beak_and_lock_cranium(bird, lm: dict):
     vg_u = bird.vertex_groups["Beak_Upper"]
     vg_l = bird.vertex_groups["Beak_Lower"]
 
-    # Rigid cranium lock above Z=0.892*H with C1 blend across upper neck [0.837*H, 0.892*H]
-    z_pure = 0.892 * lm["height"]
-    z_blend = 0.837 * lm["height"]
+    # Rigid cranium lock around eyes & crown with C1 smooth blend into upper neck
+    z_pure = 0.875 * target_h
+    z_blend = 0.815 * target_h
     pure_head = np.nonzero((all_cos[:, 2] >= z_pure) & (part_vals == 0))[0].tolist()
     if pure_head:
         for vg in bird.vertex_groups:
@@ -1188,50 +1374,42 @@ def split_beak_and_lock_cranium(bird, lm: dict):
         else:
             vg_h.add([idx], 1.0, 'REPLACE')
 
-    beak_v = np.nonzero(
-        (part_vals > 0) | ((all_cos[:, 1] < base_y + 0.013 * S) & (all_cos[:, 2] > bz - 0.018 * S) & (all_cos[:, 2] < bz + 0.045 * S) & (np.abs(all_cos[:, 0]) < 0.028 * S))
-    )[0].tolist()
+    beak_v = np.nonzero(part_vals > 0)[0].tolist()
     for vg in bird.vertex_groups:
         vg.remove(beak_v)
 
+    fade_len = min(0.018 * S, bill_len * 0.28)
     for idx in beak_v:
         co = mesh.vertices[idx].co
         p = int(part_vals[idx])
         if p == 2:
-            t = max(0.0, min(1.0, (base_y + 0.004 * S - co.y) / (0.010 * S)))
+            t = max(0.0, min(1.0, (y_base + 0.004 * S - co.y) / max(fade_len, 1e-5)))
             vg_l.add([idx], t, 'REPLACE')
             if 1.0 - t > 1e-4:
                 vg_h.add([idx], 1.0 - t, 'REPLACE')
         elif p == 1:
-            t = max(0.0, min(1.0, (base_y - 0.001 * S - co.y) / (0.014 * S)))
-            t *= max(0.0, min(1.0, (bz + 0.035 * S - co.z) / (0.014 * S)))
+            t = max(0.0, min(1.0, (y_base - co.y) / max(fade_len * 1.2, 1e-5)))
+            t *= max(0.0, min(1.0, (head_lm["base_z_max"] + 0.004 * S - co.z) / (0.014 * S)))
             if t > 1e-4:
                 vg_u.add([idx], t, 'REPLACE')
             if 1.0 - t > 1e-4:
                 vg_h.add([idx], 1.0 - t, 'REPLACE')
-        else:
-            if co.y < base_y + 0.013 * S and co.z < z_seam(co.y):
-                t = max(0.0, min(1.0, (base_y + 0.013 * S - co.y) / (0.014 * S))) * 0.5
-                vg_l.add([idx], t, 'REPLACE'); vg_h.add([idx], 1.0 - t, 'REPLACE')
-            else:
-                vg_h.add([idx], 1.0, 'REPLACE')
 
 
-def add_shared_inner_mouth(arm, lm: dict):
-    S = lm["scale"]
-    by = lm["beak_tip_y"]
-    bz = lm["beak_tip_z"]
-
-    def make_mat(name, col, rough):
+def add_inner_mouth_for_mesh(arm, head_lm: dict, S: float, suffix: str) -> list[bpy.types.Object]:
+    """Build inner mouth cavity, upper palate, lower trough & tongue strictly inside THIS mesh's closed bill."""
+    def get_or_make_mat(name, col, rough):
+        if name in bpy.data.materials:
+            return bpy.data.materials[name]
         m = bpy.data.materials.new(name); m.use_nodes = True
         b = m.node_tree.nodes["Principled BSDF"]
         b.inputs["Base Color"].default_value = col
         b.inputs["Roughness"].default_value = rough
         return m
 
-    mouth_mat = make_mat("InnerMouth_Mat", (0.12, 0.035, 0.045, 1.0), 0.50)
-    beak_dark_mat = make_mat("BeakInnerShell_Mat", (0.14, 0.13, 0.15, 1.0), 0.55)
-    tongue_mat = make_mat("Tongue_Mat", (0.45, 0.16, 0.19, 1.0), 0.35)
+    mouth_mat = get_or_make_mat("InnerMouth_Mat", (0.10, 0.030, 0.040, 1.0), 0.50)
+    beak_dark_mat = get_or_make_mat("BeakInnerShell_Mat", (0.08, 0.08, 0.09, 1.0), 0.55)
+    tongue_mat = get_or_make_mat("Tongue_Mat", (0.42, 0.14, 0.17, 1.0), 0.35)
 
     prev_pos = arm.data.pose_position
     arm.data.pose_position = 'REST'
@@ -1244,19 +1422,31 @@ def add_shared_inner_mouth(arm, lm: dict):
         obj.parent = arm; obj.parent_type = 'BONE'; obj.parent_bone = bone_name
         obj.matrix_parent_inverse = bm.inverted()
 
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=12, radius=1.0, location=(0.0, by + 0.056 * S, bz + 0.0163 * S))
-    inner = bpy.context.active_object; inner.name = "Beak_InnerMouth"
-    inner.scale = (0.0110 * S, 0.0125 * S, 0.0090 * S)
+    y_base = head_lm["beak_base_y"]
+    y_tip = head_lm["beak_tip_y"]
+    z0 = head_lm["seam_base_z"]
+    z1 = head_lm["seam_tip_z"]
+    bill_h = max(0.016 * S, head_lm["base_z_max"] - head_lm["base_z_min"])
+    bill_w = max(0.010 * S, head_lm["base_half_w"])
+
+    objs = []
+    # Back-of-mouth throat plug tucked safely INSIDE the skull right behind beak_base_y (never pokes through nose/chin!)
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=12, radius=1.0, location=(0.0, y_base + 0.010 * S, z0))
+    inner = bpy.context.active_object; inner.name = f"Beak_InnerMouth_{suffix}"
+    inner.scale = (min(0.012 * S, bill_w * 0.58), 0.011 * S, min(0.009 * S, bill_h * 0.28))
     bpy.ops.object.transform_apply(scale=True)
     inner.data.materials.append(mouth_mat)
     attach(inner, "Head")
+    objs.append(inner)
 
     def add_taper(name, p_base, p_tip, rx, rz, tip_sc, bone_name, mat):
         vec = Vector(p_tip) - Vector(p_base)
+        if vec.length < 1e-4:
+            return None
         mid = (Vector(p_base) + Vector(p_tip)) * 0.5
         bpy.ops.mesh.primitive_cone_add(vertices=18, radius1=1.0, radius2=tip_sc, depth=1.0, location=(0, 0, 0))
         obj = bpy.context.active_object; obj.name = name
-        obj.scale = (rx * S, rz * S, vec.length)
+        obj.scale = (rx, rz, vec.length)
         bpy.ops.object.transform_apply(scale=True)
         obj.rotation_mode = 'QUATERNION'
         obj.rotation_quaternion = Vector((0, 0, 1)).rotation_difference(vec.normalized())
@@ -1264,23 +1454,44 @@ def add_shared_inner_mouth(arm, lm: dict):
         bpy.ops.object.transform_apply(rotation=True)
         obj.data.materials.append(mat)
         attach(obj, bone_name)
+        return obj
 
-    add_taper("Beak_Palate", (0.0, by + 0.050 * S, bz + 0.0173 * S), (0.0, by + 0.012 * S, bz + 0.0033 * S), 0.0068, 0.0032, 0.14, "Beak_Upper", beak_dark_mat)
-    add_taper("Beak_LowerInner", (0.0, by + 0.050 * S, bz + 0.0113 * S), (0.0, by + 0.012 * S, bz - 0.0017 * S), 0.0056, 0.0022, 0.14, "Beak_Lower", beak_dark_mat)
-    add_taper("Beak_Tongue", (0.0, by + 0.050 * S, bz + 0.0123 * S), (0.0, by + 0.022 * S, bz + 0.0023 * S), 0.0038, 0.0020, 0.25, "Beak_Lower", tongue_mat)
+    # Keep inner palate, lower trough & tongue tucked snugly INSIDE curved/hooked bills (never hanging below upper arch!)
+    y_end_palate = y_base - (y_base - y_tip) * 0.62
+    y_end_lower = y_base - (y_base - y_tip) * 0.65
+    prof = head_lm.get("bill_profile") or []
+    if prof and len(prof) >= 3:
+        py = np.array([p[0] for p in prof], dtype=np.float64)
+        zmn_p = float(np.interp(y_end_palate, py, [p[1] for p in prof]))
+        zmx_p = float(np.interp(y_end_palate, py, [p[2] for p in prof]))
+        z_pal_end = zmn_p + 0.66 * (zmx_p - zmn_p)
+        z_low_end = zmn_p + 0.28 * (zmx_p - zmn_p)
+    else:
+        z_pal_end = 0.4 * z0 + 0.6 * z1 + 0.005 * S
+        z_low_end = 0.4 * z0 + 0.6 * z1 - 0.003 * S
+    o1 = add_taper(f"Beak_Palate_{suffix}", (0.0, y_base + 0.002 * S, z0 + 0.006 * S), (0.0, y_end_palate, z_pal_end),
+                   min(0.007 * S, bill_w * 0.40), min(0.0028 * S, bill_h * 0.12), 0.14, "Beak_Upper", beak_dark_mat)
+    o2 = add_taper(f"Beak_LowerInner_{suffix}", (0.0, y_base + 0.002 * S, z0 - 0.004 * S), (0.0, y_end_lower, z_low_end),
+                   min(0.006 * S, bill_w * 0.35), min(0.0020 * S, bill_h * 0.09), 0.14, "Beak_Lower", beak_dark_mat)
+    o3 = add_taper(f"Beak_Tongue_{suffix}", (0.0, y_base + 0.002 * S, z0 - 0.002 * S), (0.0, y_base - (y_base - y_tip) * 0.50, 0.5 * (z0 + z_low_end) + 0.001 * S),
+                   min(0.004 * S, bill_w * 0.24), min(0.0018 * S, bill_h * 0.08), 0.22, "Beak_Lower", tongue_mat)
+    for o in (o1, o2, o3):
+        if o:
+            objs.append(o)
 
     arm.data.pose_position = prev_pos
     bpy.context.view_layer.update()
+    return objs
 
 
 # ---------------------------------------------------------------------------
 # 5. Stage Scene (Sky, Plaza, Crumbs, Sun, Camera, Swap Keys, Optional Audio)
 # ---------------------------------------------------------------------------
-def stage_scene(arm, bird_idle, bird_fly, lm, trajectory_pos, p_land, fwd_land, coo_audio: Path | None, flap_audio: Path | None):
+def stage_scene(arm, idle_group, fly_group, lm, trajectory_pos, p_land, fwd_land, coo_audio: Path | None, flap_audio: Path | None):
     scene = bpy.context.scene
     S = lm["scale"]
 
-    for obj in (bird_idle, bird_fly):
+    for obj in (idle_group[0], fly_group[0]):
         for mat in obj.data.materials:
             if mat and mat.use_nodes:
                 for n in mat.node_tree.nodes:
@@ -1288,21 +1499,22 @@ def stage_scene(arm, bird_idle, bird_fly, lm, trajectory_pos, p_land, fwd_land, 
                         mat.node_tree.nodes.active = n
                         break
 
-    # Seamless visibility swaps: 1..103 Idle -> 104..238 Fly -> 239..396 Idle
+    # Seamless visibility swaps for BOTH meshes AND their matched eyelids/inner-mouth parts:
+    #   1..103 Idle -> 104..238 Fly -> 239..396 Idle
     for prop in ("hide_viewport", "hide_render"):
-        setattr(bird_idle, prop, False); bird_idle.keyframe_insert(data_path=prop, frame=1)
-        setattr(bird_idle, prop, False); bird_idle.keyframe_insert(data_path=prop, frame=103)
-        setattr(bird_idle, prop, True);  bird_idle.keyframe_insert(data_path=prop, frame=104)
-        setattr(bird_idle, prop, True);  bird_idle.keyframe_insert(data_path=prop, frame=238)
-        setattr(bird_idle, prop, False); bird_idle.keyframe_insert(data_path=prop, frame=239)
+        for obj in idle_group:
+            setattr(obj, prop, False); obj.keyframe_insert(data_path=prop, frame=1)
+            setattr(obj, prop, False); obj.keyframe_insert(data_path=prop, frame=103)
+            setattr(obj, prop, True);  obj.keyframe_insert(data_path=prop, frame=104)
+            setattr(obj, prop, True);  obj.keyframe_insert(data_path=prop, frame=238)
+            setattr(obj, prop, False); obj.keyframe_insert(data_path=prop, frame=239)
+        for obj in fly_group:
+            setattr(obj, prop, True);  obj.keyframe_insert(data_path=prop, frame=1)
+            setattr(obj, prop, True);  obj.keyframe_insert(data_path=prop, frame=103)
+            setattr(obj, prop, False); obj.keyframe_insert(data_path=prop, frame=104)
+            setattr(obj, prop, False); obj.keyframe_insert(data_path=prop, frame=238)
+            setattr(obj, prop, True);  obj.keyframe_insert(data_path=prop, frame=239)
 
-        setattr(bird_fly, prop, True);   bird_fly.keyframe_insert(data_path=prop, frame=1)
-        setattr(bird_fly, prop, True);   bird_fly.keyframe_insert(data_path=prop, frame=103)
-        setattr(bird_fly, prop, False);  bird_fly.keyframe_insert(data_path=prop, frame=104)
-        setattr(bird_fly, prop, False);  bird_fly.keyframe_insert(data_path=prop, frame=238)
-        setattr(bird_fly, prop, True);   bird_fly.keyframe_insert(data_path=prop, frame=239)
-
-    # Daylight sky
     world = scene.world or bpy.data.worlds.new("World")
     scene.world = world; world.use_nodes = True
     wn, wl = world.node_tree.nodes, world.node_tree.links; wn.clear()
@@ -1317,7 +1529,6 @@ def stage_scene(arm, bird_idle, bird_fly, lm, trajectory_pos, p_land, fwd_land, 
     wl.new(w_grad.outputs["Color"], w_bg.inputs["Color"])
     wl.new(w_bg.outputs["Background"], w_out.inputs["Surface"])
 
-    # Plaza ground
     bpy.ops.mesh.primitive_plane_add(size=40.0 * S, location=(1.5 * S, 0.5 * S, 0.0))
     ground = bpy.context.active_object; ground.name = "Demo_Ground"
     gmat = bpy.data.materials.new("Plaza_Mat"); gmat.use_nodes = True
@@ -1333,7 +1544,6 @@ def stage_scene(arm, bird_idle, bird_fly, lm, trajectory_pos, p_land, fwd_land, 
     gl.new(g_bsdf.outputs["BSDF"], g_out.inputs["Surface"])
     ground.data.materials.append(gmat)
 
-    # Golden bread crumbs & seeds directly under Peck #1, #2, #3!
     crumb_mat = bpy.data.materials.new("BreadCrumb_Mat"); crumb_mat.use_nodes = True
     cn, cl = crumb_mat.node_tree.nodes, crumb_mat.node_tree.links
     cn["Principled BSDF"].inputs["Base Color"].default_value = (0.58, 0.36, 0.14, 1.0)
@@ -1382,14 +1592,12 @@ def stage_scene(arm, bird_idle, bird_fly, lm, trajectory_pos, p_land, fwd_land, 
         ep = c_mid + fwd_land * (dfwd * S) + right_l * (drt * S)
         make_crumb(f"Bird_Crumb_Scatter_{idx_e + 1}", (ep.x, ep.y), rad * S, mat_e, vanish_frame=None, seed=201 + idx_e)
 
-    # Sun key light
     sun_data = bpy.data.lights.new("Sun_Key", type='SUN')
     sun_data.energy = 3.2; sun_data.angle = radians(2.5)
     sun_obj = bpy.data.objects.new("Sun_Key", sun_data)
     scene.collection.objects.link(sun_obj)
     sun_obj.rotation_euler = (radians(42), radians(-18), radians(35))
 
-    # Tracking camera
     cam_data = bpy.data.cameras.new("Camera")
     cam = bpy.data.objects.new("Camera", cam_data)
     scene.collection.objects.link(cam); scene.camera = cam
@@ -1406,10 +1614,10 @@ def stage_scene(arm, bird_idle, bird_fly, lm, trajectory_pos, p_land, fwd_land, 
         p = trajectory_pos(f)
         aerial_pos = Vector((0.55 * p.x - 0.75 * S, 0.55 * p.y - 1.55 * S, 0.55 * p.z + 0.85 * S))
         if f <= 96:
-            cam_pos = Vector((p.x - 0.92 * S, p.y - 0.88 * S, 0.48 * S)); lens = 46.0
+            cam_pos = Vector((p.x - 0.96 * S, p.y - 0.92 * S, 0.48 * S)); lens = 46.0
         elif f <= 122:
             k = (f - 96) / 26.0; sm = k * k * (3 - 2 * k)
-            cam_pos = Vector((p.x - 0.92 * S, p.y - 0.88 * S, 0.48 * S)).lerp(aerial_pos, sm); lens = 46.0 - 5.0 * sm
+            cam_pos = Vector((p.x - 0.96 * S, p.y - 0.92 * S, 0.48 * S)).lerp(aerial_pos, sm); lens = 46.0 - 5.0 * sm
         elif f <= 198:
             cam_pos = aerial_pos; lens = 41.0
         elif f <= 232:
@@ -1425,7 +1633,6 @@ def stage_scene(arm, bird_idle, bird_fly, lm, trajectory_pos, p_land, fwd_land, 
         cam.location = cam_pos; cam.keyframe_insert(data_path="location", frame=f)
         cam.data.lens = lens; cam.data.keyframe_insert(data_path="lens", frame=f)
 
-    # Optional VSE synced stereo audio strips
     if (coo_audio and coo_audio.is_file()) or (flap_audio and flap_audio.is_file()):
         scene.sequence_editor_create()
         strips = scene.sequence_editor.strips
@@ -1435,7 +1642,6 @@ def stage_scene(arm, bird_idle, bird_fly, lm, trajectory_pos, p_land, fwd_land, 
             coo_s.volume = 0.88; coo_s.keyframe_insert(data_path="volume", frame=1)
             coo_s.volume = 0.88; coo_s.keyframe_insert(data_path="volume", frame=96)
             coo_s.volume = 0.0;  coo_s.keyframe_insert(data_path="volume", frame=106)
-
             lc_s = strips.new_sound(name="Bird_ClosingCall_SFX", filepath=str(coo_audio), channel=4, frame_start=360)
             lc_s.frame_final_end = DEMO_END_FRAME
             lc_s.volume = 0.0;  lc_s.keyframe_insert(data_path="volume", frame=360)
@@ -1448,7 +1654,6 @@ def stage_scene(arm, bird_idle, bird_fly, lm, trajectory_pos, p_land, fwd_land, 
             to_s.volume = 1.0;  to_s.keyframe_insert(data_path="volume", frame=102)
             to_s.volume = 0.85; to_s.keyframe_insert(data_path="volume", frame=198)
             to_s.volume = 0.0;  to_s.keyframe_insert(data_path="volume", frame=216)
-
             lf_s = strips.new_sound(name="Bird_LandingFlaps_SFX", filepath=str(flap_audio), channel=3, frame_start=212 - 36)
             lf_s.frame_offset_start = 36; lf_s.frame_final_end = 242
             lf_s.volume = 0.0;  lf_s.keyframe_insert(data_path="volume", frame=212)
@@ -1463,9 +1668,7 @@ def stage_scene(arm, bird_idle, bird_fly, lm, trajectory_pos, p_land, fwd_land, 
     scene.view_settings.look = 'None'
     scene.render.use_motion_blur = True
     scene.render.motion_blur_shutter = 0.45
-    scene.frame_start = 1
-    scene.frame_end = DEMO_END_FRAME
-    scene.render.fps = 24
+    scene.frame_start = 1; scene.frame_end = DEMO_END_FRAME; scene.render.fps = 24
     scene.use_audio = True; scene.use_audio_scrub = True; scene.sync_mode = 'AUDIO_SYNC'
     scene.render.ffmpeg.audio_codec = 'AAC'; scene.render.ffmpeg.audio_bitrate = 192
 
@@ -1517,41 +1720,53 @@ def render_critique_sheets(arm, lm: dict, out_dir: Path):
         o.pixels.foreach_set(grid.ravel()); o.filepath_raw = str(out_path); o.file_format = 'PNG'; o.save()
         bpy.data.images.remove(o)
 
-    # 1. 6-angle turnaround
+    # 1. 6-angle closed-wing turnaround
     arm.animation_data.action = bpy.data.actions["Bird_Idle"]
     scene.render.use_motion_blur = False; scene.frame_set(1)
     ctr = (0.0, 0.0, 0.28 * S)
     p6 = []
     for tag, eye, tgt in [
-        ("front", (0.0, -1.05 * S, 0.28 * S), ctr),
-        ("back", (0.0, 1.05 * S, 0.28 * S), ctr),
-        ("right", (-1.05 * S, 0.0, 0.28 * S), ctr),
-        ("left", (1.05 * S, 0.0, 0.28 * S), ctr),
-        ("top", (0.0, -0.02 * S, 1.25 * S), (0.0, 0.02 * S, 0.25 * S)),
-        ("3q", (-0.78 * S, -0.78 * S, 0.45 * S), ctr),
+        ("front", (0.0, -1.15 * S, 0.28 * S), ctr),
+        ("back", (0.0, 1.15 * S, 0.28 * S), ctr),
+        ("right", (-1.15 * S, 0.0, 0.28 * S), ctr),
+        ("left", (1.15 * S, 0.0, 0.28 * S), ctr),
+        ("top", (0.0, -0.02 * S, 1.35 * S), (0.0, 0.02 * S, 0.25 * S)),
+        ("3q", (-0.85 * S, -0.85 * S, 0.45 * S), ctr),
     ]:
         fp = tmp_dir / f"6a_{tag}.png"
-        render_tile(tmp_cam, eye, tgt, 55, 400, 400, fp); p6.append(fp)
+        render_tile(tmp_cam, eye, tgt, 52, 400, 400, fp); p6.append(fp)
     stitch(p6, 3, 2, out_dir / "critique_6angles.png")
 
-    # 2. Macro Eye Blink & Open Beak
-    er = lm["eye_center_r"]
-    eye_tgt = (er.x - 0.010 * S, er.y - 0.015 * S, er.z - 0.012 * S)
-    eye_cam = (er.x - 0.25 * S, er.y - 0.08 * S, er.z + 0.003 * S)
+    # 2. Macro Eye Blink & Open Beak framed cleanly around BOTH Idle eye AND full bill!
+    hi = lm["head_idle"]
+    er = hi["eye_center_r"]
+    mid_head_y = 0.5 * (er.y + hi["beak_tip_y"])
+    eye_tgt = (er.x, mid_head_y, er.z - 0.015 * S)
+    eye_cam = (er.x - 0.34 * S, mid_head_y - 0.05 * S, er.z - 0.005 * S)
     pb = []
     for tag, act_n, fr, cp, tp in [
         ("open", "Bird_Idle", 1, eye_cam, eye_tgt),
         ("half", "Bird_Idle", 17, eye_cam, eye_tgt),
         ("closed", "Bird_Idle", 18, eye_cam, eye_tgt),
-        ("beak", "Bird_Walk_And_Fly", 56, None, None),
+        ("beak", "Bird_Walk_And_Fly", 46, None, None),  # f=46 has procedural/audio open beak!
     ]:
         arm.animation_data.action = bpy.data.actions[act_n]; scene.frame_set(fr)
         if cp is None:
+            # Find a clear open-beak frame in Bird_Walk_And_Fly (frames 15..95) so bottom-right always shows open beak!
+            best_f, best_open = 46, 0.0
+            for cand_f in range(15, 95, 2):
+                scene.frame_set(cand_f)
+                ang = abs(arm.pose.bones["Beak_Lower"].rotation_euler.x)
+                if ang > best_open:
+                    best_open, best_f = ang, cand_f
+            scene.frame_set(best_f)
             hw = arm.matrix_world @ arm.pose.bones["Head"].head
-            cp = hw + Vector((-0.26 * S, -0.09 * S, 0.015 * S))
-            tp = hw + Vector((0.0, -0.04 * S, -0.005 * S))
+            bt = arm.matrix_world @ arm.pose.bones["Beak_Upper"].tail
+            mid_pt = 0.5 * (hw + bt)
+            cp = mid_pt + Vector((-0.34 * S, -0.05 * S, 0.0))
+            tp = mid_pt
         fp = tmp_dir / f"blink_{tag}.png"
-        render_tile(tmp_cam, cp, tp, 75, 440, 440, fp); pb.append(fp)
+        render_tile(tmp_cam, cp, tp, 70, 440, 440, fp); pb.append(fp)
     stitch(pb, 2, 2, out_dir / "critique_eye_blink.png")
 
     # 3, 4, 5. Takeoff, Landing, and Eating through Demo Camera
@@ -1587,13 +1802,13 @@ def main():
     for obj in list(bpy.data.objects):
         bpy.data.objects.remove(obj, do_unlink=True)
 
-    # 1. Import, normalize & auto-align both GLBs to measure species landmarks
+    # 1. Import, normalize & foot-align both GLBs; measure all species landmarks
     bird_fly = import_mesh(args.open_glb, "Bird_Mesh_Fly")
     bird_idle = import_mesh(args.closed_glb, "Bird_Mesh_Idle")
-    lm = normalize_and_align_meshes(bird_fly, bird_idle, args.height, args.rotate_open_z, args.rotate_closed_z)
+    lm = normalize_and_align_meshes(bird_fly, bird_idle, args.height, args.rotate_open_z, args.rotate_closed_z, eye_offset, args.eye_scale)
 
-    # 2. Build 52-bone universal skeleton fitted to this bird & generate all 6 actions (+ optional custom actions)
-    arm = build_universal_bird_armature(lm, eye_offset, args.eye_scale)
+    # 2. Build 52-bone universal skeleton auto-fitted to this species & generate all 6 actions
+    arm = build_universal_bird_armature(lm)
     trajectory_pos, p_land, fwd_land = build_all_bird_actions(arm, lm, args.audio_json, args.custom_anim_script)
 
     # 3. Export Skeleton-Only Reusable Asset (.blend & .glb, zero meshes!)
@@ -1601,18 +1816,10 @@ def main():
     skel_glb = args.out_dir / f"{args.slug}_skeleton.glb"
     arm.animation_data.action = bpy.data.actions["Bird_Idle"]
     bpy.context.scene.frame_start = 1; bpy.context.scene.frame_end = 72; bpy.context.scene.render.fps = 24
-    # Write pure armature + actions .blend without pulling in any multi-million-vert meshes
     bpy.data.libraries.write(str(skel_blend), {arm, arm.data, *list(bpy.data.actions)}, compress=True)
     bpy.ops.object.select_all(action='DESELECT')
-    arm.select_set(True)
-    bpy.context.view_layer.objects.active = arm
-    bpy.ops.export_scene.gltf(
-        filepath=str(skel_glb),
-        export_format='GLB',
-        use_selection=True,
-        export_animations=True,
-        export_anim_single_armature=True,
-    )
+    arm.select_set(True); bpy.context.view_layer.objects.active = arm
+    bpy.ops.export_scene.gltf(filepath=str(skel_glb), export_format='GLB', use_selection=True, export_animations=True, export_anim_single_armature=True)
     print(f"Exported universal skeleton: {skel_blend} & {skel_glb}")
 
     # 4. Reset to rest pose & bind both meshes cleanly (0 unweighted vertices!)
@@ -1628,7 +1835,7 @@ def main():
     bird_idle.select_set(True); arm.select_set(True); bpy.context.view_layer.objects.active = arm
     bpy.ops.object.parent_set(type='ARMATURE_ENVELOPE')
     fix_unweighted_vertices(bird_idle, arm)
-    split_beak_and_lock_cranium(bird_idle, lm)
+    split_beak_and_lock_cranium(bird_idle, lm["head_idle"], lm["height"], lm["scale"])
 
     for bn in wing_bones:
         arm.data.bones[bn].use_deform = True
@@ -1636,16 +1843,20 @@ def main():
     bird_fly.select_set(True); arm.select_set(True); bpy.context.view_layer.objects.active = arm
     bpy.ops.object.parent_set(type='ARMATURE_ENVELOPE')
     fix_unweighted_vertices(bird_fly, arm)
-    split_beak_and_lock_cranium(bird_fly, lm)
+    split_beak_and_lock_cranium(bird_fly, lm["head_fly"], lm["height"], lm["scale"])
 
-    # 5. Add shared inner mouth/tongue & auto-colored contoured eyelids
-    add_shared_inner_mouth(arm, lm)
-    build_eyelid_meshes(arm, lm, lid_color)
+    # 5. Add matched Idle & Fly inner mouths + auto-colored contoured eyelids
+    mouth_idle = add_inner_mouth_for_mesh(arm, lm["head_idle"], lm["scale"], "Idle")
+    mouth_fly = add_inner_mouth_for_mesh(arm, lm["head_fly"], lm["scale"], "Fly")
+    lids_idle, lids_fly = build_eyelid_meshes(arm, lm, lid_color)
+
+    idle_group = [bird_idle, *mouth_idle, *lids_idle]
+    fly_group = [bird_fly, *mouth_fly, *lids_fly]
 
     # 6. Stage scene, crumbs, lighting, camera, audio strips & save rigged .blend
     demo_act = bpy.data.actions.get(args.demo_action) or bpy.data.actions["Bird_Walk_And_Fly"]
     arm.animation_data.action = demo_act
-    stage_scene(arm, bird_idle, bird_fly, lm, trajectory_pos, p_land, fwd_land, args.coo_audio, args.flap_audio)
+    stage_scene(arm, idle_group, fly_group, lm, trajectory_pos, p_land, fwd_land, args.coo_audio, args.flap_audio)
 
     for ws in bpy.data.workspaces:
         for sc in ws.screens:

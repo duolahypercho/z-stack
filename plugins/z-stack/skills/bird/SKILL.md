@@ -198,7 +198,7 @@ Unless the user already passed `--animations preset` or `--animations custom` wi
    - **Custom animations** — ask what behaviors the user wants (e.g., perched singing, hovering, diving swoop, swimming, threat display), write a custom action script (`--custom-anim-script <path.py>`), and run it on `Bird_Rig`.
    - **Built-in suite + custom actions** — keep all 6 default actions and append custom ones.
 3. **Audio SFX (ask whenever `--audio-creator ask` and no `--coo-audio` / `--flap-audio` were supplied):**
-   - **Generate with ElevenLabs** — uses connected `elevenlabs` MCP or `scripts/generate_audio.py --provider elevenlabs` (`ELEVENLABS_API_KEY`) to synthesize realistic species-matched call + takeoff wing-flap MP3s automatically.
+   - **Generate with ElevenLabs (Hosted OAuth MCP or API key)** — uses the official hosted OAuth MCP server (`https://api.elevenlabs.io/v1/mcp` — no local `uvx`/`node` or API key needed; just browser OAuth sign-in!) or `scripts/generate_audio.py --provider elevenlabs` (`ELEVENLABS_API_KEY`) to synthesize realistic species-matched call + takeoff wing-flap MP3s automatically.
    - **Generate with fal.ai** — uses connected `fal-ai` MCP or `scripts/generate_audio.py --provider fal` (`FAL_KEY`, `elevenlabs/sound-effects/v3` or `fal-ai/stable-audio-25/text-to-audio`) to synthesize both clips automatically.
    - **Use my own audio files** — user supplies `.mp3`/`.wav` paths for bird call and/or wing-flaps.
    - **Silent / procedural timing** — no audio needed; beak calls and 9.5 Hz takeoff wingbeats still animate cleanly.
@@ -213,7 +213,7 @@ Unless the user already passed `--animations preset` or `--animations custom` wi
      --out-flap <out_dir>/<slug>_flaps.mp3
    ```
 
-   *(If the key/MCP is not yet configured, run `setup_providers.py --install <elevenlabs|fal> --mode both` or ask the user to export `ELEVENLABS_API_KEY` / `FAL_KEY`.)*
+   *(If ElevenLabs is not yet connected, offer the zero-key hosted OAuth MCP setup — `claude mcp add --transport http -s user elevenlabs https://api.elevenlabs.io/v1/mcp` or `{"url": "https://api.elevenlabs.io/v1/mcp"}` in `~/.gemini/config/mcp_config.json` — or `setup_providers.py --install elevenlabs --mode mcp`, or `export ELEVENLABS_API_KEY=...` / `FAL_KEY=...`.)*
 
 ---
 

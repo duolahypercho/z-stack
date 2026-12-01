@@ -73,14 +73,16 @@ PROVIDERS = {
         "claude_mcp_cmd": ["npx", "-y", "mcp-remote", "https://mcp.fal.ai/mcp-relay"],
     },
     "elevenlabs": {
-        "name": "ElevenLabs (Audio SFX)",
+        "name": "ElevenLabs (Audio SFX — Hosted OAuth MCP or API key)",
         "env_var": "ELEVENLABS_API_KEY",
         "mcp_key": "elevenlabs",
+        "oauth_mcp_url": "https://api.elevenlabs.io/v1/mcp",
         "python_mods": ["elevenlabs"],
         "cli_bins": ["elevenlabs-mcp"],
-        "cli_install": [[sys.executable, "-m", "pip", "install", "--user", "elevenlabs-mcp"]],
-        "claude_mcp_base": ["claude", "mcp", "add", "-s", "user", "elevenlabs"],
-        "claude_mcp_cmd": ["uvx", "elevenlabs-mcp"],
+        "cli_install": [[sys.executable, "-m", "pip", "install", "--user", "elevenlabs"]],
+        "claude_mcp_transport": "http",
+        "claude_mcp_base": ["claude", "mcp", "add", "--transport", "http", "-s", "user", "elevenlabs", "https://api.elevenlabs.io/v1/mcp"],
+        "claude_mcp_cmd": [],
     },
     "blender": {
         "name": "Blender MCP (optional)",
@@ -154,7 +156,8 @@ def check_environment(selected: list[str]) -> dict:
     zstack_dir = find_zstack_plugin_dir()
     mcp_files = {
         "claude_user": Path.home() / ".claude.json",
-        "antigravity_global": Path.home() / ".gemini" / "antigravity" / "mcp_config.json",
+        "antigravity_global": Path.home() / ".gemini" / "config" / "mcp_config.json",
+        "antigravity_legacy": Path.home() / ".gemini" / "antigravity" / "mcp_config.json",
         "cursor_global": Path.home() / ".cursor" / "mcp.json",
     }
     if zstack_dir:
@@ -192,6 +195,7 @@ def check_environment(selected: list[str]) -> dict:
             "name": p["name"],
             "env_var": env_var,
             "env_set": env_set,
+            "oauth_mcp_url": p.get("oauth_mcp_url"),
             "cli_found": found_bins,
             "python_sdk_found": found_mods,
             "mcp_configured": mcp_configured,
@@ -218,7 +222,8 @@ def merge_mcp_json(mcp_path: Path, provider_keys: list[str], api_key: str | None
     template = json.loads(MCP_TEMPLATE_PATH.read_text(encoding="utf-8"))
     tmpl_servers = template.get("mcpServers", {})
     if mcp_path.is_file():
-        current = json.loads(mcp_path.read_text(encoding="utf-8"))
+        raw = mcp_path.read_text(encoding="utf-8").strip()
+        current = json.loads(raw) if raw else {"mcpServers": {}}
     else:
         current = {"mcpServers": {}}
     current.setdefault("mcpServers", {})
@@ -243,7 +248,10 @@ def merge_mcp_json(mcp_path: Path, provider_keys: list[str], api_key: str | None
 def remove_mcp_json(mcp_path: Path, provider_keys: list[str], dry_run: bool) -> None:
     if not mcp_path.is_file():
         return
-    current = json.loads(mcp_path.read_text(encoding="utf-8"))
+    raw = mcp_path.read_text(encoding="utf-8").strip()
+    if not raw:
+        return
+    current = json.loads(raw)
     servers = current.get("mcpServers") or {}
     changed = False
     for pk in provider_keys:
@@ -266,7 +274,7 @@ def resolve_mcp_targets(target: str) -> list[str]:
         chosen.append("claude")
     if find_zstack_plugin_dir() is not None:
         chosen.append("zstack")
-    if (Path.home() / ".gemini" / "antigravity").is_dir() and "zstack" not in chosen:
+    if ((Path.home() / ".gemini" / "config").is_dir() or (Path.home() / ".gemini" / "antigravity").is_dir()) and "zstack" not in chosen:
         chosen.append("antigravity")
     if not chosen:
         chosen.append("zstack")
@@ -277,6 +285,9 @@ def install_providers(selected: list[str], mode: str, target: str, api_key: str 
     if mode in ("cli", "both"):
         for pk in selected:
             p = PROVIDERS[pk]
+            if mode == "both" and p.get("oauth_mcp_url") and not api_key:
+                print(f"\n[OAuth MCP] {p['name']} uses hosted OAuth ({p['oauth_mcp_url']}) — no local CLI/uvx/API key required.")
+                continue
             print(f"\n[CLI/SDK] Installing {p['name']}...")
             for cmd in p["cli_install"]:
                 run_cmd(cmd, dry_run=dry_run)
@@ -288,7 +299,9 @@ def install_providers(selected: list[str], mode: str, target: str, api_key: str 
                 print("\n[Claude Code MCP] Registering via `claude mcp add`...")
                 for pk in selected:
                     p = PROVIDERS[pk]
-                    if pk == "fal" and "shell_mcp_install" in p and not api_key:
+                    if p.get("claude_mcp_transport") == "http":
+                        run_cmd(list(p["claude_mcp_base"]), dry_run=dry_run)
+                    elif pk == "fal" and "shell_mcp_install" in p and not api_key:
                         run_cmd(p["shell_mcp_install"], dry_run=dry_run, shell=True)
                     else:
                         cmd = list(p["claude_mcp_base"])
@@ -304,7 +317,7 @@ def install_providers(selected: list[str], mode: str, target: str, api_key: str 
                 for mp in zstack_mcp_paths(zdir):
                     merge_mcp_json(mp, selected, api_key=api_key, dry_run=dry_run)
             elif tgt == "antigravity":
-                mp = Path.home() / ".gemini" / "antigravity" / "mcp_config.json"
+                mp = Path.home() / ".gemini" / "config" / "mcp_config.json"
                 print(f"\n[Antigravity MCP] Merging into {mp}...")
                 merge_mcp_json(mp, selected, api_key=api_key, dry_run=dry_run)
             elif tgt == "cursor":
@@ -314,9 +327,17 @@ def install_providers(selected: list[str], mode: str, target: str, api_key: str 
 
     print("\nNext steps:")
     for pk in selected:
-        ev = PROVIDERS[pk]["env_var"]
-        if ev and not os.environ.get(ev) and not api_key:
-            print(f"  export {ev}=\"<your_{pk}_key>\"")
+        p = PROVIDERS[pk]
+        if p.get("oauth_mcp_url"):
+            print(f"  [{p['name']}] Browser OAuth sign-in (no API key needed):")
+            print(f"    - Claude Code: run `/mcp` and sign in to `{p['mcp_key']}`")
+            print(f"    - Antigravity: open Additional Options (...) > MCP Servers and sign in to `{p['mcp_key']}`")
+            print(f"    - Cursor: open MCP settings and complete OAuth for `{p['oauth_mcp_url']}`")
+            print(f"    - Or for zero-dependency REST CLI fallback: export {p['env_var']}=\"<your_key>\"")
+        else:
+            ev = p["env_var"]
+            if ev and not os.environ.get(ev) and not api_key:
+                print(f"  export {ev}=\"<your_{pk}_key>\"")
     print("  Re-run with `--check` to verify connection status.")
 
 
@@ -332,6 +353,7 @@ def uninstall_providers(selected: list[str], target: str, dry_run: bool) -> None
                 for mp in zstack_mcp_paths(zdir):
                     remove_mcp_json(mp, selected, dry_run=dry_run)
         elif tgt == "antigravity":
+            remove_mcp_json(Path.home() / ".gemini" / "config" / "mcp_config.json", selected, dry_run=dry_run)
             remove_mcp_json(Path.home() / ".gemini" / "antigravity" / "mcp_config.json", selected, dry_run=dry_run)
         elif tgt == "cursor":
             remove_mcp_json(Path.home() / ".cursor" / "mcp.json", selected, dry_run=dry_run)

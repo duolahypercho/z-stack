@@ -1,5 +1,5 @@
 {
-  "_comment": "Optional 3D Asset Creator & Blender MCP server templates for /z-stack:bird. Do NOT enable unused API-key-gated servers globally; run `python3 scripts/setup_providers.py --install <tripo|meshy|fal> --mode zstack-mcp` to merge only the provider(s) you use.",
+  "_comment": "Optional 3D Asset Creator, Audio SFX (OAuth remote HTTP & local stdio), and Blender MCP server templates for /z-stack:bird. Run `python3 scripts/setup_providers.py --install <tripo|meshy|fal|elevenlabs> --mode mcp` to merge only the provider(s) you use.",
   "mcpServers": {
     "tripo-mcp": {
       "command": "uvx",
@@ -20,6 +20,12 @@
       "args": ["-y", "mcp-remote", "https://mcp.fal.ai/mcp-relay"]
     },
     "elevenlabs": {
+      "url": "https://api.elevenlabs.io/v1/mcp"
+    },
+    "elevenlabs-creative": {
+      "url": "https://api.elevenlabs.io/v1/mcp-creative"
+    },
+    "elevenlabs-local": {
       "command": "uvx",
       "args": ["elevenlabs-mcp"],
       "env": {
