@@ -8,6 +8,7 @@
   },
   "repository": "https://github.com/duolahypercho/z-stack",
   "suggestedPrompts": [
+    "/z-stack:game-audit audit my game and plan the improvements",
     "/z-stack:bird American crow",
     "/z-stack:ui-demo show me options before building",
     "/z-stack:evidence show me before and after proof"

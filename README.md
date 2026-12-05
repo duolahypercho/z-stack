@@ -73,6 +73,30 @@ python3 plugins/z-stack/skills/pr-evidence/scripts/section.py --dir ./.evidence/
 
 `metrics.json` holds the raw samples and the command that made them. See the skill for the format.
 
+### `/z-stack:game-audit`
+
+A professional audit of your game against the whole craft, then a roadmap to close the gaps.
+
+```text
+/z-stack:game-audit                         full audit + improvement plan
+/z-stack:game-audit --sections light,camera only these disciplines
+/z-stack:game-audit "driving feels floaty"  focused audit from one complaint
+```
+
+1. Reads the project's own rules first (frame budget, quality bars, feature-flag conventions, owner priorities) so the plan never breaks them.
+2. Runs five parallel read-only auditors over a **308-term industry vocabulary in 19 disciplines**: game feel, motivation, responsiveness, interface, multiplayer, systems correctness, testing, performance, lighting, shadows, materials, reflections, atmosphere and water, camera, anti-aliasing, geometry, nature, audio, production.
+3. Grades every term **HAVE / PARTIAL / MISSING / N/A** with file:line evidence, verifies every headline bug itself, and counts totals with a script rather than estimating.
+4. Triages each gap: build it, reframe it for this game (no combat, so hitstop becomes a crash freeze), or leave it out with the reason.
+5. Writes `GAME-AUDIT.md` and `GAME-IMPROVEMENT-PLAN.md`: Phase 0 fixes and measurements, parallel lanes split by code ownership, and per-item work, kill switch, acceptance check and size, plus the decisions only the owner can make.
+
+With a complaint instead of a whole-game request, it maps the symptom to the likely techniques, checks each in the code and returns a precise, testable prompt.
+
+The tally script also runs on its own:
+
+```bash
+python3 plugins/z-stack/skills/game-audit/scripts/tally.py Docs/GAME-AUDIT.md --write
+```
+
 ### `/z-stack:bird`
 
 End-to-end 3D bird creation, rigging, animation, and HD demo video pipeline in Blender.
