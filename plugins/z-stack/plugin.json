@@ -1,16 +1,15 @@
 {
   "name": "z-stack",
   "displayName": "z-stack",
-  "version": "0.6.5",
-  "description": "Proof-first agent workflows: UI design demos, visual/PR evidence, and end-to-end 3D bird turnarounds, Blender rigging, ElevenLabs OAuth SFX, and HD demo videos.",
+  "version": "0.7.0",
+  "description": "Proof-first agent workflows: 10x–100x ambition scaling with verification-first guardrails, global cinematic lookdev (lighting, roughness, aging, rain reflections, AgX tone mapping & optical texture), UI design demos, visual/PR evidence, and end-to-end 3D bird turnarounds, Blender rigging, ElevenLabs OAuth SFX, and HD demo videos.",
   "author": {
     "name": "duola"
   },
   "repository": "https://github.com/duolahypercho/z-stack",
   "suggestedPrompts": [
-    "/z-stack:game-audit audit my game and plan the improvements",
-    "/z-stack:bird American crow",
-    "/z-stack:ui-demo show me options before building",
-    "/z-stack:evidence show me before and after proof"
+    "/z-stack:game-cinematic turn flat lighting cinematic with roughness, worn stairs, rain reflections, and AgX tone mapping",
+    "/z-stack:ambitious 100x this goal and aim for 1s instead of 10s",
+    "/z-stack:game-audit audit my game and plan the improvements"
   ]
 }

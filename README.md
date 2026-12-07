@@ -4,6 +4,53 @@ Proof-first workflows for [Claude Code](https://claude.com/claude-code). Show th
 
 ## Skills
 
+### `/z-stack:ambitious`
+
+Pushes cautious, small goals into validated 10x–100x leaps—and compresses timelines by 30x or task/runtime speed by 10x (`10s → 1s`)—without shipping slop.
+
+```text
+/z-stack:ambitious [--rung <10x|100x|speed|backlog|funnel|bet|rival>] [--go] [--estimate <dur>] [--target-time <dur>] <goal or plan>
+/z-stack:ambitious --impossible [list|rerun]
+/z-stack:ambitious --scorecard
+```
+
+1. Checks the repo's **slop meter** (revert rate) first so you never add a zero faster than verification can hold.
+2. Expands scope along the **2x → 5x → 10x → 100x** ladder (plus Backlog, Experiment Funnel, Build-for-Learning Bet, and Build-Your-Rival plays) and compresses delivery (`÷30`: 3 months → 3 days, 3 weeks → tomorrow) and task speed (`÷10`: 10s → 1s).
+3. Sorts every blocker into **Real constraints** (start today), **Assumed constraints** (cut), and **Missing verification** (build first).
+4. Lets you pick the rung (or pass `--go` to jump straight into the highest verifiable leap), builds automated checks and default kill dates *before* touching product code, executes end-to-end, and logs genuine walls in `IMPOSSIBLE.md` to re-run as models and checks improve.
+
+The companion CLI also runs on its own:
+
+```bash
+python3 plugins/z-stack/skills/ambitious/scripts/ambition.py compress \
+  --goal "Speed up search indexing" --estimate 90d --target-time 10s
+python3 plugins/z-stack/skills/ambitious/scripts/ambition.py scorecard --repo .
+python3 plugins/z-stack/skills/ambitious/scripts/ambition.py impossible list
+python3 plugins/z-stack/skills/ambitious/scripts/ambition.py experiment list --status overdue
+```
+
+### `/z-stack:game-cinematic`
+
+Global, engine-agnostic physically based lookdev and game cinematography workflow that turns flat, artificial 3D lighting into grounded, cinematic, lived-in imagery while keeping frame rates high (60–120+ FPS) across any renderer (WebGPU/wgpu, Three.js/WebGL, Blender, Unreal, Unity, Godot, or custom shaders).
+
+```text
+/z-stack:game-cinematic [--focus <all|lighting|composition|aging|wetness|atmosphere|tonemap|optics>] [--weather <auto|dry|damp|rain>] [--style <filmic|natural|noir|high-key|low-key|custom>] [--fps <auto|120|60|30>] [--rt <auto|on|off>] [--rounds <N>] [--audit-only] [<target>]
+```
+
+1. **Whole-game analysis & selective tech plan first:** inspects the entire game (genre, environments, cameras, hardware/FPS tier, existing passes) and builds a `NEEDED / TUNE EXISTING / SKIP` matrix before touching code.
+2. **High-FPS hybrid lighting, RT & multi-bounce GI:** balances baked lightmaps/SH probes, dynamic shadows/contact shadows, hardware RT (shadows/reflections/RTAO/ReSTIR when supported), real-time radiance-cache multi-bounce GI/color bleeding, LTC area/emissive lights, light portals, and `EV100` auto-exposure while killing unmotivated world fill/rim.
+3. **Full game cinematography craft:** guides the player's eye via value hierarchy, shapes hard/soft penumbras, raking side light, gobos/cookies, high-key/low-key contrast, narrative warm/cool color palettes, motivated practicals, and hero-character/cutscene three-point & portrait lighting (Rembrandt, Butterfly, Short/Broad, occlusion-gated silhouette rim).
+4. **Roughness-first contrast, micro-BRDFs & human aging ("scratches of time"):** lifts flat roughness clamps with micro-detail + NDF specular AA, adds SSSS skin/foliage translucency and clearcoat/anisotropy/sheen, replaces razor-sharp 90° edges with 4–8 mm micro-bevels, and models usage wear (worn stair walking corridors, chipped nosings, riser scuffs, dusty inner corners).
+5. **Damp ground, rain reflections, atmospherics, tone mapping & multi-round critique:** adds porosity wet darkening, near-field GTAO + specular occlusion, real-time rainy reflections & caustics, temporal froxel volumetric fog/godrays/local light cones, fused AgX + sensitometric H&D shadow toe/shoulder + post-TAA film grain/halation/cos⁴ vignetting, then runs **3 visual critique-and-refinement passes** (macro lighting → zoomed-in micro-details → motion/optics/kill-switches).
+
+The companion diagnostic CLI also runs on its own:
+
+```bash
+python3 plugins/z-stack/skills/game-cinematic/scripts/cinematic_check.py compare \
+  --before before.png --after after.png --json-out diag.json
+python3 plugins/z-stack/skills/game-cinematic/scripts/cinematic_check.py curve-check
+```
+
 ### `/z-stack:ui-demo`
 
 Mocks up a UI change before any product code is touched, as one demo site with every design side by side, so people pick the design instead of reading about it.
@@ -139,7 +186,7 @@ claude plugin marketplace add duolahypercho/z-stack
 claude plugin install z-stack@z-stack
 ```
 
-Then start a new session and run `/z-stack:ui-demo`, `/z-stack:evidence`, `/z-stack:pr-evidence`, or `/z-stack:bird`.
+Then start a new session and run `/z-stack:ambitious`, `/z-stack:game-cinematic`, `/z-stack:ui-demo`, `/z-stack:evidence`, `/z-stack:pr-evidence`, `/z-stack:game-audit`, or `/z-stack:bird`.
 
 ## Layout
 
@@ -150,6 +197,14 @@ plugins/z-stack/
   .mcp.json                         bundled ElevenLabs OAuth MCP (Claude Code)
   plugin.json                       native plugin manifest (Antigravity)
   mcp_config.json                   bundled ElevenLabs OAuth MCP (Antigravity)
+  skills/ambitious/SKILL.md         10x–100x scope & ÷10–30x speed with verification first
+  skills/ambitious/references/      prompts.md
+  skills/ambitious/scripts/         ambition.py
+  skills/game-cinematic/SKILL.md    global cinematic lighting, roughness, aging, wetness & AgX tone mapping
+  skills/game-cinematic/references/ lighting-and-tech-catalog.md, cinematography-and-atmospherics.md,
+                                    lighting-and-wetness.md, aging-and-roughness.md,
+                                    tonemapping-and-optics.md, engine-adapters.md
+  skills/game-cinematic/scripts/    cinematic_check.py
   skills/ui-demo/SKILL.md           options to pick from, before building
   skills/ui-demo/scripts/           scaffold.py, template.html, serve.py
   skills/evidence/SKILL.md          the workflow
