@@ -144,6 +144,10 @@ The tally script also runs on its own:
 python3 plugins/z-stack/skills/game-audit/scripts/tally.py Docs/GAME-AUDIT.md --write
 ```
 
+### `/z-stack:tpose-turnaround`
+
+Generate aligned front, back, left and right reference views of a character for 3D modeling.
+
 ### `/z-stack:bird`
 
 End-to-end 3D bird creation, rigging, animation, and HD demo video pipeline in Blender.
@@ -174,7 +178,7 @@ python3 plugins/z-stack/skills/bird/scripts/setup_providers.py --install meshy -
 python3 plugins/z-stack/skills/bird/scripts/setup_providers.py --install tripo --mode mcp --target zstack
 ```
 
-Even without installing an MCP server or third-party CLI, `scripts/generate_3d.py` talks directly to Tripo, Meshy, and fal.ai multiview-to-3D APIs using Python's standard library as soon as `TRIPO_API_KEY`, `MESHY_API_KEY`, or `FAL_KEY` is set. See [providers.md](plugins/z-stack/skills/bird/references/providers.md) for manual MCP configs and troubleshooting.
+Even without installing an MCP server or third-party CLI, `scripts/generate_3d.py` talks directly to Tripo, Meshy, and fal.ai multiview-to-3D APIs using Python's standard library as soon as `TRIPO_API_KEY`, `MESHY_API_KEY`, or `FAL_KEY` is set. See [providers.md](skills/bird/references/providers.md) for manual MCP configs and troubleshooting.
 
 ## Install
 
@@ -186,7 +190,7 @@ claude plugin marketplace add duolahypercho/z-stack
 claude plugin install z-stack@z-stack
 ```
 
-Then start a new session and run `/z-stack:ambitious`, `/z-stack:game-cinematic`, `/z-stack:ui-demo`, `/z-stack:evidence`, `/z-stack:pr-evidence`, `/z-stack:game-audit`, or `/z-stack:bird`.
+Then start a new session and run `/z-stack:ambitious`, `/z-stack:game-cinematic`, `/z-stack:ui-demo`, `/z-stack:evidence`, `/z-stack:pr-evidence`, `/z-stack:game-audit`, `/z-stack:bird`, or `/z-stack:tpose-turnaround`.
 
 ## Layout
 
@@ -211,6 +215,7 @@ plugins/z-stack/
   skills/evidence/scripts/evidence.py   report builder
   skills/pr-evidence/SKILL.md       proof on a PR
   skills/pr-evidence/scripts/       chart.py, publish.py, section.py
+  skills/tpose-turnaround/SKILL.md   four aligned character reference views
   skills/bird/SKILL.md              dual-mesh 3D bird turnaround, Blender rig & demo video
   skills/bird/references/           providers.md, mcp_providers.json
   skills/bird/scripts/              align_turnaround.py, setup_providers.py, generate_3d.py,
