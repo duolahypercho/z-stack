@@ -4,6 +4,14 @@ Proof-first workflows for [Claude Code](https://claude.com/claude-code). Show th
 
 ## Skills
 
+### `/z-stack:car`
+
+Build a photoreal Blender vehicle from a reference image. Generate a photo blueprint, match the body lines, test projected headlights and rear light functions, and rig independent doors, hood and trunk or hatch.
+
+```text
+/z-stack:car Match this vehicle and show the beam patterns, tail and brake lights and all panels open.
+```
+
 ### `/z-stack:ambitious`
 
 Pushes cautious, small goals into validated 10x–100x leaps—and compresses timelines by 30x or task/runtime speed by 10x (`10s → 1s`)—without shipping slop.
@@ -144,6 +152,36 @@ The tally script also runs on its own:
 python3 plugins/z-stack/skills/game-audit/scripts/tally.py Docs/GAME-AUDIT.md --write
 ```
 
+### `/z-stack:game-ref-audit`
+
+Global, engine-agnostic real-world reference lookdev audit and enhancement loop: combine **settled game screenshots** + **matched real-world eye-level street/location photos** → generate **dual-conditioned 1:1 photoreal targets** → trace every visual gap to its exact shader `file:line` root cause → enhance the renderer behind a kill switch across 3 critique rounds.
+
+```text
+/z-stack:game-ref-audit                                        full 6-stage loop (capture -> real spot -> 1:1 target -> audit -> enhance -> 3 rounds)
+/z-stack:game-ref-audit --audit-only                           capture + real spot + 1:1 target + GAME-REF-AUDIT.md & plan (no code edits)
+/z-stack:game-ref-audit --cards day,golden,wet,night --swarm   multi-regime parallel swarm execution
+```
+
+1. **Multi-regime baseline + existing opt-in A/B first:** captures settled baseline frames across contrasting lighting/weather states (day, golden hour, wet rain, night) and tests existing opt-in switches upfront so legacy regressions aren't bundled blindly.
+2. **Open-license real-world street-level matching:** pulls geotagged eye-level street/location photography from Wikimedia Commons & KartaView CC-BY-SA (honoring repository provenance rules and storing all calibration imagery strictly out-of-repo) and visually verifies each match.
+3. **Dual-conditioned 1:1 target synthesis:** feeds both the game screenshot (strict 1:1 layout/camera lock) and verified real-world photo (lighting, material reflectance, sky, foliage, optics donor) into image generation (`image-generator` / Nano Banana, Gemini Image, Flux, etc.) and normalizes targets to exact baseline pixel dimensions.
+4. **Forensic pixel-to-shader audit (`GAME-REF-AUDIT.md`):** dissects gaps into non-overlapping lanes — Lighting/Shadows/GI/Atmosphere, Surface PBR/Roughness/Wetness/Glass/Foliage/Vehicles, and Exposure/AgX Tone/Optics/Kill-Switch — fixing root causes rather than slapping on a LUT.
+5. **Switch-gated enhancement & Rounds 1–3 critique:** iterates 3 visual rounds with kill-switch parity (`0.0 ms` off), idle frame-budget benchmarks, and an interactive 4-way HTML comparison report (`Baseline` | `Enhanced` | `1:1 AI Target` | `Real-World Photo` + 160 px squint strip).
+
+The companion CLIs also run on their own:
+
+```bash
+python3 plugins/z-stack/skills/game-ref-audit/scripts/fetch_real_spot.py \
+  --lat 37.7935 --lon -122.3960 --radius 250 --query "Market Street San Francisco" --kartaview --out /tmp/real-spot
+python3 plugins/z-stack/skills/game-ref-audit/scripts/ref_audit.py normalize \
+  --reference baseline.png --input target-raw.jpg --out target-1080p.png
+python3 plugins/z-stack/skills/game-ref-audit/scripts/ref_audit.py compare \
+  --baseline baseline.png --after after.png --target target-1080p.png --real real.jpg
+python3 plugins/z-stack/skills/game-ref-audit/scripts/ref_audit.py report \
+  --out /tmp/ref-report --title "Lookdev Audit" \
+  --card "card1-day|baseline.png|after.png|target-1080p.png|real.jpg|Market St midday"
+```
+
 ### `/z-stack:tpose-turnaround`
 
 Generate aligned front, back, left and right reference views of a character for 3D modeling.
@@ -190,7 +228,7 @@ claude plugin marketplace add duolahypercho/z-stack
 claude plugin install z-stack@z-stack
 ```
 
-Then start a new session and run `/z-stack:ambitious`, `/z-stack:game-cinematic`, `/z-stack:ui-demo`, `/z-stack:evidence`, `/z-stack:pr-evidence`, `/z-stack:game-audit`, `/z-stack:bird`, or `/z-stack:tpose-turnaround`.
+Then start a new session and run `/z-stack:car`, `/z-stack:ambitious`, `/z-stack:game-cinematic`, `/z-stack:game-ref-audit`, `/z-stack:ui-demo`, `/z-stack:evidence`, `/z-stack:pr-evidence`, `/z-stack:game-audit`, `/z-stack:bird`, or `/z-stack:tpose-turnaround`.
 
 ## Layout
 
@@ -204,6 +242,13 @@ plugins/z-stack/
   skills/ambitious/SKILL.md         10x–100x scope & ÷10–30x speed with verification first
   skills/ambitious/references/      prompts.md
   skills/ambitious/scripts/         ambition.py
+  skills/game-audit/SKILL.md        308-term game audit and phased improvement plan
+  skills/game-audit/references/     vocabulary.md, auditor-brief.md, plan-template.md
+  skills/game-audit/scripts/        tally.py
+  skills/car/SKILL.md               reference car, lighting and opening panels in Blender
+  skills/game-ref-audit/SKILL.md    real-world photo + 1:1 AI target lookdev audit & enhancement loop
+  skills/game-ref-audit/references/ prompt-templates.md, audit-rubric.md, swarm-playbook.md
+  skills/game-ref-audit/scripts/    fetch_real_spot.py, ref_audit.py
   skills/game-cinematic/SKILL.md    global cinematic lighting, roughness, aging, wetness & AgX tone mapping
   skills/game-cinematic/references/ lighting-and-tech-catalog.md, cinematography-and-atmospherics.md,
                                     lighting-and-wetness.md, aging-and-roughness.md,

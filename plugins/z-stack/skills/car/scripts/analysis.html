@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Vehicle comparison</title>
+<style>
+*{box-sizing:border-box}body{background:#101819;color:#f2f7f5;max-width:1140px;padding:26px 4%;margin:auto;font:16px/1.5 system-ui}
+header,nav,.controls{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}
+h1,h2{letter-spacing:-.025em;line-height:1.15;margin:8px 0 14px}h2{font-size:21px;margin-top:26px}
+#status,button.active{background:#a6e6cf;color:#0e2522;border-color:transparent}
+#status{background:#ffcf9c;padding:6px 13px;border-radius:7px;font-weight:600}
+button,select{font:inherit;padding:6px 12px;background:#182a29;color:inherit;border:1px solid #415958;cursor:pointer;border-radius:6px}
+#views{justify-content:flex-start;margin:16px 0}#chart{display:block;width:100%;max-height:54vh;background:#172122;border-radius:9px;margin:12px 0}
+p,small,details,th{color:#b4c8c6}small{font-size:14px}input{accent-color:#79e8c6;vertical-align:middle}
+table{font-size:15px;width:100%;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums}
+th,td{padding:8px 7px;border-bottom:1px solid #2a4141}th{font-weight:500}td:first-child,th:first-child{text-align:left}
+.hot td:last-child,#caution{color:#ffc38a}summary{cursor:pointer;color:white}details{margin:20px 0}
+.box{overflow:auto}#priority button{font-size:14px;padding:2px 8px}li{margin-bottom:4px}
+@media(max-width:600px){body{font-size:14px}table{font-size:13px}td,th{padding:6px 3px}h1{font-size:24px}}
+</style>
+<header><div><small>VEHICLE COMPARISON</small><h1 id="name"></h1></div><div id="status"></div></header>
+<div id="caution"></div>
+<nav id="views"></nav>
+<div class="controls">
+<label style="color:#62ffcd"><input type="checkbox" id="ref" checked>Photo outline</label>
+<label style="color:#ffae68"><input type="checkbox" id="mod" checked>Model outline</label>
+<label id="sliceOption"><input type="checkbox" id="slices">Rear sections</label>
+<label>Image mix &nbsp; Photo <input id="opacity" type="range" value="60" min="0" max="100"> Render</label>
+</div>
+<svg id="chart" xmlns="http://www.w3.org/2000/svg"></svg>
+<small id="scale"></small>
+<div id="next"></div>
+<div id="revisions"></div>
+<h2>Largest discrepancies across views</h2>
+<div id="priority" class="box"></div>
+<small>Sorted by multiples of the configured limit. Overall measurements include local differences. Do not add them together.</small>
+<h2 id="heading"></h2><div class="box" id="metrics"></div>
+<p id="note"></p>
+<h2>Physical dimensions</h2><div class="box" id="dims"></div>
+<details open><summary>Coverage and review</summary><ul id="coverage"></ul></details>
+<details><summary>Measurement method</summary>
+<p>Registration uses one scale and translation. Dashed lines mark the anchors. Vertical colored lines mark side extents. Paired dots show corresponding landmarks. Dashed rings on full outlines locate the largest flagged local gap. Check for mask noise at this point. For profiles, positive overhang means longer and positive height means higher. Rear sections measure aft of the rear axle at 70%, 80% and 90% of each profile’s height. Negative positions are ahead of the axle. Landmark offsets point right and down from the reference to the model.</p>
+<p>Outline and landmark limits use the reference anchor spacing. Relative differences use each feature's own reference value. Distance errors have a target of zero. A flag requires exceeding both the limit and the image uncertainty. A missing flag does not establish equality. Pixel offsets depend on perspective and cannot establish physical sizes.</p>
+<p>Full silhouettes use mean nearest boundary distance in both directions. Estimated upper edges compare shared columns only. The JSON report contains raw landmarks, image digests, sources, settings, sample ranges and review notes.</p></details>
+<script>
+const [report,media]=/*PAYLOAD*/;
+const get=id=>document.getElementById(id), fmt=(x,n=1)=>x.toFixed(n), signed=(x,n=1)=>(x>0?'+':'')+fmt(x,n);
+function el(tag,txt,parent){const o=document.createElement(tag);o.textContent=txt;parent.append(o);return o}
+function table(id,headers,rows){
+ const dest=get(id);dest.replaceChildren();const t=el('table','',dest),tr=el('tr','',t);
+ for(const h of headers)el('th',h,tr);
+ for(const [hot,cells] of rows){
+  const r=el('tr','',t);if(hot)r.className='hot';
+  for(const c of cells){const cell=el('td','',r);if(c instanceof Element)cell.append(c);else cell.textContent=c}
+ }
+}
+function measurements(id,items,n){
+ table(id,['Feature','Reference','Model','Difference','Relative','Limit'],items.map(m=>[m.flagged,[
+ m.part+(m.p95_px===undefined?'':' (p95 '+fmt(m.p95_px)+' px)')+(m.dx!==undefined?' (x '+signed(m.dx)+', y '+signed(m.dy)+')':''),fmt(m.reference,n),fmt(m.model,n),
+ signed(m.delta,n)+' '+m.unit,m.percent_target===null?'—':signed(m.percent_target)+'%',fmt(m.limit,n)+(m.flagged?' •':'')]]))
+}
+const svg=get('chart');
+function draw(tag,attrs,parent=svg){
+ const o=document.createElementNS(svg.namespaceURI,tag);
+ for(const [k,v] of Object.entries(attrs))o.setAttribute(k,v);
+ parent.append(o);return o
+}
+const buttons=new Map();
+function show(name){
+ for(const [k,b] of buttons)b.classList.toggle('active',name===k);
+ const v=report.views[name],a=v.reference,b=v.model,k=v.scale,[dx,dy]=v.offset;
+ svg.replaceChildren();
+ const [,t,,d]=a.crop,[ml,mt,mr,md]=b.bounds;
+ const [al,at,ar,ad]=a.bounds,pad=(ar-al)*.045;
+ const x=Math.min(al,ml*k+dx)-pad,y=Math.min(at,mt*k+dy)-pad,w=Math.max(ar,mr*k+dx)+pad-x,h=Math.max(ad,md*k+dy)+pad-y;
+ svg.setAttribute('viewBox',[x,y,w,h].join(' '));
+ for(const [i,img] of [a,b].entries()){
+  const [x,y,u,z]=img.crop;
+  const g=draw('g',{transform:i?'translate('+dx+' '+dy+') scale('+k+')':'',id:'layer'+i});
+  const clip=draw('clipPath',{id:'cut'+i},g);
+  draw('rect',{x,y,width:u-x,height:z-y},clip);
+  draw('image',{href:media[img.key],width:img.size[0],height:img.size[1],'clip-path':'url(#cut'+i+')'},g);
+ }
+ const line=w/520;
+ if(['left','right'].includes(name))draw('path',{d:'M'+x+' '+a.origin[1]+'h'+w,stroke:'#e4efee','stroke-width':line*.6,'stroke-dasharray':line*3});
+ for(const [px,py] of a.anchors){
+  draw('path',{d:'M'+px+' '+t+'V'+d,stroke:'#e4efee','stroke-width':line*.6,'stroke-dasharray':line*3});
+  draw('circle',{cx:px,cy:py,r:line*2.5,fill:'none',stroke:'white','stroke-width':line});
+ }
+ for(const [i,color] of ['#62ffcd','#ffae68'].entries()){
+  const g=draw('g',{id:'edge'+i,fill:'none',stroke:color,'stroke-width':line*1.4,'stroke-linecap':'round'});
+  const commands=v.lines[i].map(([x,y],j)=>(v.partial&&j?'L':'M')+x+' '+y+(v.partial?'':'h.05')).join(' ');
+  draw('path',{d:commands},g);
+  if(['left','right'].includes(name))for(const j of [0,2]){
+   const px=i?b.bounds[j]*k+dx:a.bounds[j];
+   draw('path',{d:'M'+px+' '+a.origin[1]+'V'+(a.origin[1]-a.span*.29)},g);
+  }
+  const section=draw('g',{id:'sections'+i},g);
+  for(const pair of v.slices||[]){
+   const [cx,cy]=pair[i];
+   draw('path',{d:'M'+a.anchors[1][0]+' '+cy+'H'+cx,'stroke-width':line},section);
+   draw('circle',{cx,cy,r:line*2.5},section);
+  }
+  if(v.worst_pair && v.metrics.some(m=>m.part==='Largest local boundary gap' && m.flagged)){
+   const [cx,cy]=v.worst_pair[i];
+   const ring=draw('circle',{cx,cy,r:line*6,'stroke-dasharray':line*2},g);
+   draw('title',{},ring).textContent='Largest local boundary gap';
+  }
+  for(const pair of v.marks){
+   const [cx,cy]=pair[i+1];const o=draw('circle',{cx,cy,r:line*3},g);
+   draw('title',{},o).textContent=pair[0]
+  }
+ }
+ get('sliceOption').hidden=!v.slices;
+ function update(){
+  for(let i=0;i<2;i++)get('sections'+i).style.display=get('slices').checked?'':'none';
+  const mix=+get('opacity').value/100;
+  get('layer0').setAttribute('opacity',1-mix);get('layer1').setAttribute('opacity',mix);
+  ['ref','mod'].forEach((key,i)=>get('edge'+i).style.display=get(key).checked?'':'none')
+ }
+ for(const id of ['ref','mod','opacity','slices'])get(id).oninput=update;
+ update();
+ get('scale').textContent=[v.partial?'Upper edge estimate':'Full outline',fmt(a.span)+' px anchor span',
+ 'Maximum anchor residual '+fmt(Math.max(...v.anchor_errors_px))+' px','Uncertainty '+fmt(v.uncertainty_px)+' px',...v.issues].join('  ·  ');
+ get('heading').textContent=name.replaceAll('_',' ')+' · reference pixels';
+ measurements('metrics',v.metrics,1);
+ get('note').textContent=(v.slices?'Rear sections measure from the rear axle at each profile’s own height fractions. Positive differences extend farther back. Compare with vertical errors before deciding what to move. ':'')+(v.partial?'The bumper band excludes contact shadows. Inspect the colored traces for reflections and missed edges.':'The rendered boundary includes all visible components. Compare equivalent parts on both sides.');
+}
+get('name').textContent=document.title=report.title;
+get('status').textContent=report.status;
+const advice={
+ 'resolve inputs':'Check the camera, mask and reference conflicts before editing geometry.',
+ 'repair':'Fix confirmed defects, rerender and rerun all checks.',
+ 'collect evidence':'Complete the missing measurements and reviews below.',
+ 'final review':'Reopen the saved master and verify the exact candidate before final approval.',
+ 'pass':'All required measurements and review records are present.'
+};
+get('next').textContent=advice[report.action];
+if(report.action==='pass')get('status').style.background='#a6e6cf';
+if(report.changes?.length){
+ const section=get('revisions');
+ el('h2','Changes since the previous check',section);
+ const box=el('div','',section);box.className='box';box.id='revisionTable';
+ table(box.id,['View','Feature','Previous error','Current error','Result'],report.changes.map(m=>{
+  const error=x=>signed(x,m.unit==='m'?4:1)+' '+m.unit;
+  return [m.state!=='fixed',[m.view,m.part,error(m.before),error(m.after),m.state]]
+ }));
+}
+get('status').title=report.missing.join(' • ');
+if(report.missing.length) get('status').textContent+=' · '+report.missing.length+' gaps';
+get('caution').textContent=[...report.conflicts,...report.blockers].join(' • ');
+for(const name of Object.keys(report.views)){
+ const button=el('button',name.replaceAll('_',' '),get('views'));buttons.set(name,button);button.onclick=()=>show(name)
+}
+if(report.ranked.length)table('priority',['View','Feature','Difference','× limit'],report.ranked.slice(0,8).map(m=>{
+ let label=m.view;
+ if(buttons.has(label)){const b=document.createElement('button');b.textContent=label;b.onclick=()=>show(m.view);label=b}
+ return [true,[label,m.part,signed(m.delta,m.unit==='m'?4:1)+' '+m.unit,fmt(m.severity)]]
+}));
+else get('priority').textContent='No measured discrepancy beyond the configured limits and uncertainty.';
+if(report.dimensions.length)measurements('dims',report.dimensions,4);
+else get('dims').textContent='No verified targets supplied. Image measurements remain in pixels.';
+for(const m of report.dimensions)el('small',m.part+' · '+m.source+' ',get('dims'));
+for(const text of [...report.missing,...Object.entries(report.inputs.reviews||{}).map(([k,v])=>k+' · '+v.status+' · '+v.evidence)])
+ el('li',text,get('coverage'));
+show(buttons.keys().next().value)
+</script></html>
