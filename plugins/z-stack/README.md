@@ -12,6 +12,26 @@ Build a photoreal Blender vehicle from a reference image. Generate a photo bluep
 /z-stack:car Match this vehicle and show the beam patterns, tail and brake lights and all panels open.
 ```
 
+### `/z-stack:weapons`
+
+Build a photoreal, game-ready weapon in Blender from a reference picture or a brief: rifle, pistol, sword, launcher or sci-fi gun. The outline is traced from the side view, moving parts are separate with their pivots in the right place, textures are painted with wear that has a cause, and the GLB is measured and re-imported before you get it. It makes game art only, never working or printable gun parts.
+
+```text
+/z-stack:weapons golden AK-47, walnut furniture, match this picture <image>
+/z-stack:weapons --tris 12000 --finish blued pump shotgun for a pickup
+```
+
+1. **Model and paint:** `weapon_mesh.py` builds from picture coordinates and packs the UVs, `weapon_blender.py bake` and `weapon_paint.py` make the base colour, normal and occlusion-roughness-metal maps.
+2. **Light and match:** `weapon_studio.py` sets up a charcoal studio with side, rear, first-person and far-side cameras. `match_reference.py` compares outline and tones with the picture, and shows from which direction light is missing.
+3. **Check:** `weapon_check.py` tests a GLB against the brief (triangles, textures, size, part names, pivots, flipped faces, tangents) without Blender. `weapon_blender.py roundtrip` re-imports it, compares renders and moves the parts.
+
+The worked example is a golden AK-47 (29,408 triangles, three 2048 materials), with its full build and paint code. The checker also runs on its own, on any weapon GLB:
+
+```bash
+python3 plugins/z-stack/skills/weapons/scripts/weapon_check.py --example-spec > spec.json
+python3 plugins/z-stack/skills/weapons/scripts/weapon_check.py rifle.glb --spec spec.json
+```
+
 ### `/z-stack:ambitious`
 
 Pushes cautious, small goals into validated 10x–100x leaps—and compresses timelines by 30x or task/runtime speed by 10x (`10s → 1s`)—without shipping slop.
@@ -228,7 +248,7 @@ claude plugin marketplace add duolahypercho/z-stack
 claude plugin install z-stack@z-stack
 ```
 
-Then start a new session and run `/z-stack:car`, `/z-stack:ambitious`, `/z-stack:game-cinematic`, `/z-stack:game-ref-audit`, `/z-stack:ui-demo`, `/z-stack:evidence`, `/z-stack:pr-evidence`, `/z-stack:game-audit`, `/z-stack:bird`, or `/z-stack:tpose-turnaround`.
+Then start a new session and run `/z-stack:car`, `/z-stack:weapons`, `/z-stack:ambitious`, `/z-stack:game-cinematic`, `/z-stack:game-ref-audit`, `/z-stack:ui-demo`, `/z-stack:evidence`, `/z-stack:pr-evidence`, `/z-stack:game-audit`, `/z-stack:bird`, or `/z-stack:tpose-turnaround`.
 
 ## Layout
 
@@ -246,6 +266,11 @@ plugins/z-stack/
   skills/game-audit/references/     vocabulary.md, auditor-brief.md, plan-template.md
   skills/game-audit/scripts/        tally.py
   skills/car/SKILL.md               reference car, lighting and opening panels in Blender
+  skills/weapons/SKILL.md           game-ready weapon from a reference picture, checked GLB
+  skills/weapons/references/        modelling.md, surface.md, light-and-match.md, export-and-checks.md
+  skills/weapons/scripts/           weapon_mesh.py, pack_uv.py, weapon_blender.py, weapon_paint.py, weapon_studio.py,
+                                    match_reference.py, weapon_check.py
+  skills/weapons/examples/          golden-ak47: the full build and paint code of a finished weapon
   skills/game-ref-audit/SKILL.md    real-world photo + 1:1 AI target lookdev audit & enhancement loop
   skills/game-ref-audit/references/ prompt-templates.md, audit-rubric.md, swarm-playbook.md
   skills/game-ref-audit/scripts/    fetch_real_spot.py, ref_audit.py

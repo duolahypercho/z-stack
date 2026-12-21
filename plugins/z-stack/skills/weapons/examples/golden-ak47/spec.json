@@ -1,0 +1,12 @@
+{
+  "root": "ak47",
+  "max_triangles": 30000,
+  "max_materials": 3,
+  "max_texture": 2048,
+  "length_m": 0.88,
+  "length_tolerance_m": 0.005,
+  "meshes": ["ak47", "magazine", "charging_handle", "trigger", "safety_selector"],
+  "empties": ["muzzle_point", "eject_point"],
+  "positions": {"ak47": [0, 0, 0], "trigger": [0, 0, 0], "magazine": [0, 0.1272, -0.0048], "muzzle_point": [0, 0.5581, 0.0243]},
+  "position_tolerance_m": 0.002
+}

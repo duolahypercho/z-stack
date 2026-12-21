@@ -1,14 +1,15 @@
 {
   "name": "z-stack",
   "displayName": "z-stack",
-  "version": "0.9.0",
-  "description": "z-stack:car builds photoreal Blender vehicles with working lights and opening panels. Proof-first agent workflows: 10x–100x ambition scaling with verification-first guardrails, global cinematic lookdev, real-world + 1:1 AI reference lookdev audits (game screenshot + open street-level photo + image-gen target -> shader audit -> multi-round enhancement), 308-term game audits, UI design demos, visual/PR evidence, 4-view orthographic T-pose/bind-pose turnaround sheets, and end-to-end 3D bird turnarounds, Blender rigging, ElevenLabs OAuth SFX, and HD demo videos.",
+  "version": "0.10.0",
+  "description": "z-stack:car builds photoreal Blender vehicles with working lights and opening panels. z-stack:weapons builds game-ready weapons in Blender from a reference picture, with moving parts, painted PBR wear, studio renders and a checked GLB. Proof-first agent workflows: 10x–100x ambition scaling with verification-first guardrails, global cinematic lookdev, real-world + 1:1 AI reference lookdev audits (game screenshot + open street-level photo + image-gen target -> shader audit -> multi-round enhancement), 308-term game audits, UI design demos, visual/PR evidence, 4-view orthographic T-pose/bind-pose turnaround sheets, and end-to-end 3D bird turnarounds, Blender rigging, ElevenLabs OAuth SFX, and HD demo videos.",
   "author": {
     "name": "duola"
   },
   "repository": "https://github.com/duolahypercho/z-stack",
   "suggestedPrompts": [
     "/z-stack:car match this car with working lamps, doors, hood and trunk",
+    "/z-stack:weapons build this rifle as a game-ready asset with moving parts",
     "/z-stack:game-ref-audit match this scene 1:1 against real-world street photos and a Nano Banana target",
     "/z-stack:game-cinematic turn flat lighting cinematic with roughness, worn stairs, rain reflections, and AgX tone mapping",
     "/z-stack:game-audit audit my game and plan the improvements"
