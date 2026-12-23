@@ -1,7 +1,7 @@
 {
   "name": "z-stack",
   "displayName": "z-stack",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "z-stack:car builds photoreal Blender vehicles with working lights and opening panels. z-stack:weapons builds game-ready weapons in Blender from a reference picture, with moving parts, painted PBR wear, studio renders and a checked GLB. Proof-first agent workflows: 10x–100x ambition scaling with verification-first guardrails, global cinematic lookdev, real-world + 1:1 AI reference lookdev audits (game screenshot + open street-level photo + image-gen target -> shader audit -> multi-round enhancement), 308-term game audits, UI design demos, visual/PR evidence, 4-view orthographic T-pose/bind-pose turnaround sheets, and end-to-end 3D bird turnarounds, Blender rigging, ElevenLabs OAuth SFX, and HD demo videos.",
   "author": {
     "name": "duola"
