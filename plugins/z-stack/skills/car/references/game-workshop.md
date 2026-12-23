@@ -39,7 +39,7 @@ Resolve contradictions against the originals before spending credits. The HD mod
 
 For a Tripo build, use the Studio subscription route only. Check project permission and the installed integration's actual capabilities and billing before submitting. Keep this owner's API credits untouched. Follow applicable confirmation requirements and the current credit authorization. Never assume approval from a previous job, send private files to a different service, switch to API or CLI billing, or retry a paid job automatically. Reuse an existing matching HD source or completed task where possible.
 
-Earth Online requires hand-built vehicle bodies and prohibits generated bodies even as guides. The existing Estate wagon has a private offline workshop exception for that asset alone. For a new Earth Online vehicle follow the hand-built route unless the owner grants an applicable exception. Keep doing allowed reference and Blender work. Do not extend a private exception to shipping or Git.
+In Earth Online, follow the checkout's current AGENTS.md on generated bodies. Its owner lifted the hand-built-only rule for new work in December 2026, so a generated body may be used as the starting shape there. Check the generator's licence before a model is shipped or put in Git, and keep private cars private.
 
 Use this preset for permitted generations unless explicitly changed.
 
@@ -68,7 +68,7 @@ Check the angle slots. If the service requires front, back, left and right, gene
 
 ## 6. Repair the high-detail surfaces and character lines
 
-Treat the generated shell as an initial shape. Inspect every panel for swollen areas, dents, ripples, wandering straight edges and uneven curvature. Repair geometry before relying on smooth normals. Never use a blanket smoothing pass on the entire assembled car.
+Treat the generated shell as an initial shape. Inspect every panel for swollen areas, dents, ripples, wandering straight edges and uneven curvature. Repair geometry before relying on smooth normals. Never use a blanket smoothing pass on the entire assembled car. Follow [Smooth body panels and keep the body lines](surface.md) for the measured loop, and use the steps below for lines and for panels whose shape is wrong.
 
 1. Overlay the blueprint traces on matched orthographic and oblique views. Check lines through every panel seam and lamp corner. Sample longitudinal and transverse sections at the hood, roof, window surrounds, rails, doors, fenders, rockers and rear quarters. Confirm a discrepancy in another view before changing depth.
 2. For a verified straight run, fit a line between supported anchors and measure perpendicular drift along its length. For intentional arcs, fit a fair curve through the reference landmarks and inspect tangent continuity. Preserve designed crowns and sharp breaks. Align adjacent panels against the same guide while retaining the designed gap.
@@ -80,7 +80,7 @@ Treat the generated shell as an initial shape. Inspect every panel for swollen a
 
 - Build the lamps and cabin to the detailed blueprints. Evaluate the cabin from the driver's seat and both rows with neutral lighting. Check cushion contour, piping, stitching, leather grain, trim grain direction, vents, switch travel, wheel spokes and door-panel fit. Separate dial print, lens, hub and needles. Calibrate pivot, zero, sign, units and sweep against the numbers. Test minimum, midpoint and maximum independently. Check readable gauges from the seat and maintain brake, signal and closure combinations.
 - Retopologize the runtime copy part by part from the corrected master. Preserve panel edges, silhouette, moving seams, pivot transforms and material boundaries. Allocate detail around optics, glass, tire shoulders and cockpit controls. Keep collision proxies simple. Set LOD and triangle budgets from the target game. The generation target is for the source.
-- Unwrap finite nondegenerate UV0, inspect checker distortion, padding and texel density, and validate smooth unit normals, bevels and tangents. Preserve or rebake 8K PBR maps for the master. Bake isolated parts with matched cages from the repaired high detail. Recover intact paint and trim from the HD source. Avoid baking highlights, old dents, door shadows or adjacent parts into maps. Confirm native resolution and disclose upscaling.
+- Unwrap finite nondegenerate UV0, inspect checker distortion, padding and texel density, and validate smooth unit normals, bevels and tangents. Preserve or rebake 8K PBR maps for the master. Bake isolated parts with matched cages from the repaired high detail, never from the bumpy source, or the normal map brings the bumps back. Recover intact paint and trim from the HD source. Avoid baking highlights, old dents, door shadows or adjacent parts into maps. Confirm native resolution and disclose upscaling.
 - Check base color in sRGB, data maps in linear space, normal orientation and packed channels against the destination. Keep full-resolution sources. Choose runtime compression, mipmaps, streaming and map sizes by measured cost. Reimport the export and repeat line, lamp, joint and UV checks on every LOD.
 
 ## 8. Integrate with the target engine
@@ -138,5 +138,7 @@ done
 Check F5 cockpit/chase in the workshop.
 
 ## 9. Verify the finished vehicle in game
+
+Match its materials to a real photo first with [the live matching loop](live-match.md).
 
 For either engine, use actual vehicle telemetry. Test the four dials independently and together with steering and wheel motion. Verify the speedometer's units, RPM through gear changes, fuel burn and coolant warm-up against recorded values. Confirm each wheel spins independently and only the intended axle steers. Check start, idle, acceleration, shifts, braking, reverse, turning, exit and reentry. Compare live values to angles and rendered pixels. Use longer fixed-step tests for fuel and temperature. Check steering direction and wheel contact from outside. Run applicable project gates. Separate player-step timings from whole-frame performance and report failed or unrun checks. Deliver editable source, runtime location, launch controls, matched evidence and limitations within the approved scope.

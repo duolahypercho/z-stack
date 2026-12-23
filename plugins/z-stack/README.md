@@ -6,7 +6,7 @@ Proof-first workflows for [Claude Code](https://claude.com/claude-code). Show th
 
 ### `/z-stack:car`
 
-Build a photoreal Blender vehicle from a reference image. Generate a photo blueprint, match the body lines, test projected headlights and rear light functions, and rig independent doors, hood and trunk or hatch.
+Build a photoreal Blender vehicle from a reference image. Generate a photo blueprint, match the body lines, find and repair bumps while keeping those lines, tune the materials against a real photo in the running game, test projected headlights and rear light functions, and rig independent doors, hood and trunk or hatch.
 
 ```text
 /z-stack:car Match this vehicle and show the beam patterns, tail and brake lights and all panels open.

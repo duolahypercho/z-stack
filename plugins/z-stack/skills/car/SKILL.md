@@ -10,12 +10,13 @@ For a new vehicle, follow the [complete car workflow](references/game-workshop.m
 1. Research the supplied photos, named vehicle or concept. Generate four separate complete views showing the front, rear, right profile and 45° angle.
 2. Prepare cleaned copies for the body. Remove wheels for independent modeling and any luggage or other objects that could confuse generation. Keep the original views intact.
 3. Create the exterior, body-line, interior, headlight and rear-light blueprints before starting 3D work. Use the nine-view sheet below for additional inspection.
-4. For permitted generated builds, use Tripo Studio MCP with the subscription-only H3.5 HD preset in the workflow. Preserve the original high-detail source. Follow the project's hand-built route wherever required.
+4. For generated builds, use Tripo Studio MCP with the subscription-only H3.5 HD preset in the workflow. Preserve the original high-detail source. A generated body is a starting shape: it always needs step 6.
 5. **Use Blender MCP to separate the car into functional parts first.** Verify the hierarchy and every moving assembly. Rebuild fused or missing geometry.
-6. Match the high-detail master to the blueprints. Repair bumps, crooked lines, panel gaps and reflections in the geometry. Recheck in multiple views before reducing the mesh.
+6. Match the high-detail master to the blueprints. Repair bumps, crooked lines, panel gaps and reflections in the geometry with the [surface repair loop](references/surface.md): measure each panel, keep the body lines, check striped reflections. Recheck in multiple views before reducing the mesh.
 7. Retopologize a game copy, unwrap UVs and bake from the corrected master. Retain the 8K PBR master.
 8. Integrate through the destination engine's vehicle and material systems. Earth Online uses its own car pipeline. Unreal Engine projects use their native materials and textures.
-9. Verify the car in game, including exterior and cockpit views, lighting, closures, controls, independent gauges, steering, wheel motion and performance.
+9. Match paint, glass, metal and lamps to a real photo [in the running game](references/live-match.md), adjusting them live where the engine allows it, and save the values.
+10. Verify the car in game, including exterior and cockpit views, lighting, closures, controls, independent gauges, steering, wheel motion and performance.
 
 **The photorealistic images are the blueprint.** Keep the reference independent of the vehicle being built or repaired. Never use the existing or rebuilt car's mesh, renders, screenshots, silhouettes, measurements, depth maps or earlier model-derived sheets to create, condition or fill in a blueprint, even through Image Gen. Keep model renders exclusively for comparison after the reference is set.
 
@@ -91,6 +92,8 @@ Give every door its own control, plus trunk or hatch and hood. Fit pivot axes to
 - **Controls.** Expose named controls on a vehicle root. Keep controls independent so brake, signals and lid motion can coexist. Save named camera and light presets. Render in Cycles with the same transform, exposure and camera per comparison pair. Describe simulated beam patterns as illustrative unless supported by measured photometry.
 
 ## Blender helpers
+
+Run [surface.py](scripts/surface.py) on every painted panel. `check` finds bumps, dents and fine ripple, `fair` removes ripple and the bumps you confirm from a copy without moving the body lines, and `stripes` shows what is left. It refuses a mesh too coarse to judge. See [the loop and the report](references/surface.md).
 
 Run [hood_profile.py](scripts/hood_profile.py) on the closed hood before export. For a rectangular grid use `hood_profile.check_hood(skin, columns, start, forward=(0, -1))`. Supply the top skin, vertex count across each row, and forward coordinate in metres where the descent starts. Measure every lengthwise line, including the outer seams. The defaults for a gently sloping road car keep the local descent below 20° and the change between consecutive 100 mm spans below 6°. These are styling targets. Set them from the approved design before fitting. Correct any rise, abrupt turn or steep drop at the reported column and station, then rerun. On irregular meshes use equivalent longitudinal plane cuts through the evaluated surface. Recheck every exported detail level.
 
